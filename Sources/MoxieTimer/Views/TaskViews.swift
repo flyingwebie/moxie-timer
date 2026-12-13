@@ -2,15 +2,21 @@ import SwiftUI
 
 /// All open Moxie tasks, grouped by when they're due.
 struct TaskListView: View {
+    @Environment(ReportStore.self) private var reports
+    @Environment(Clock.self) private var clock
     @Environment(TaskInbox.self) private var inbox
     @Environment(FocusStore.self) private var focus
     @Environment(WidgetUI.self) private var ui
     @Environment(MoxieLiveTimer.self) private var live
 
+    @Environment(TimerStore.self) private var timer
+    @Environment(AppSettings.self) private var settings
     @State private var query = ""
+    @FocusState private var searching: Bool
 
     var body: some View {
         @Bindable var inbox = inbox
+        let maintenance = maintenanceItems
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -20,7 +26,7 @@ struct TaskListView: View {
                         .foregroundStyle(Theme.ink)
                 }
                 .buttonStyle(.plain)
-                WindowDragArea().frame(maxWidth: .infinity, minHeight: 24)
+                WindowDragArea().frame(maxWidth: .infinity).frame(height: 24)
                 if inbox.isLoading {
                     ProgressView().controlSize(.small)
                 } else {
@@ -29,7 +35,7 @@ struct TaskListView: View {
                         .foregroundStyle(Theme.muted)
                         .help("Reload from Moxie")
                 }
-                Button { ui.route = .capture } label: { Image(systemName: "plus") }
+                Button { ui.route = .addTask } label: { Image(systemName: "plus") }
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.navy)
                     .help("New task")
@@ -38,7 +44,8 @@ struct TaskListView: View {
             FieldBox {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-                    TextField("Search tasks", text: $query).textFieldStyle(.plain)
+                    TextField("Find a task, project or ticket", text: $query).textFieldStyle(.plain).focused($searching)
+                    Button("⌘F") { searching = true }.keyboardShortcut("f").buttonStyle(.plain)
                 }
             }
 
@@ -57,19 +64,62 @@ struct TaskListView: View {
                 ErrorBanner(message: error) { inbox.lastError = nil }
             }
 
-            AddTodoRow()
+            HStack {
+                if settings.isConfigured { AddTodoRow() } else { Button("+  Add a local task") { ui.compose() }.buttonStyle(.link); Spacer() }
+                Button("Pick for me") {
+                    if let first = maintenance.first(where: { $0.item.due(at: clock.now) }) {
+                        ui.compose(first.item.draft(first.work))
+                    } else if let task = groups.first?.tasks.first { ui.compose(task.timerDraft) }
+                    else if let first = maintenance.first { ui.compose(first.item.draft(first.work)) }
+                }.buttonStyle(.link).disabled(groups.isEmpty && maintenance.isEmpty)
+            }
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    if !timer.clocks.isEmpty {
+                        CapsLabel("In progress").padding(.vertical, 6)
+                        ForEach(timer.clocks.filter { matches($0.draft) }) { item in
+                            ClockRow(item: item)
+                        }
+                    }
+                    if !maintenance.isEmpty {
+                        CapsLabel("Monthly maintenance").padding(.vertical, 8)
+                        ForEach(maintenance) { row in
+                            let item = row.item
+                            HStack {
+                                Button { reports.toggle(row.work, in: item) } label: { Image(systemName: "circle") }
+                                    .help("Mark \(row.work.rawValue) complete for this cycle")
+                                Button { reports.selected = item.plan.id; ui.route = .reports } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(row.work.rawValue).bold()
+                                        Text(item.plan.client.name + " · " + item.project.name).font(.caption).foregroundStyle(Theme.muted)
+                                    }.lineLimit(1)
+                                }
+                                Spacer()
+                                Text("By " + ReportCycle.format(item.cycle.end.addingTimeInterval(-1), "d MMM"))
+                                    .font(.caption.bold()).foregroundStyle(item.due(at: clock.now) ? Theme.danger : Theme.muted)
+                                Button("Start") { ui.compose(item.draft(row.work)) }.buttonStyle(ChipButtonStyle())
+                            }.buttonStyle(.plain).padding(.vertical, 6)
+                            Divider()
+                        }
+                    }
+                    if !timer.saved.isEmpty {
+                        CapsLabel("Up next").padding(.vertical, 6)
+                        ForEach(timer.saved.filter(matches), id: \.self) { draft in
+                            HStack {
+                                Text(draft.title).lineLimit(1)
+                                Spacer()
+                                Button("Start") { ui.compose(draft) }.buttonStyle(ChipButtonStyle())
+                                Button { timer.removeSaved(draft) } label: { Image(systemName: "xmark") }
+                                    .buttonStyle(.plain).help("Remove from Up next")
+                            }.padding(.vertical, 6)
+                        }
+                    }
                     ForEach(groups, id: \.title) { group in
                         Section {
                             ForEach(group.tasks) { task in
                                 TaskRow(task: task) {
-                                    Task {
-                                        await focus.select(task)
-                                        ui.tab = .focus
-                                        ui.route = nil
-                                    }
+                                    ui.compose(task.timerDraft)
                                 }
                             }
                         } header: {
@@ -82,7 +132,7 @@ struct TaskListView: View {
                             .background(.white)
                         }
                     }
-                    if groups.isEmpty && !inbox.isLoading {
+                    if groups.isEmpty && !inbox.isLoading && maintenance.isEmpty && timer.saved.isEmpty && timer.clocks.isEmpty {
                         Text(query.isEmpty ? "No open tasks in Moxie." : "No tasks match “\(query)”.")
                             .font(.system(size: 12))
                             .foregroundStyle(Theme.muted)
@@ -91,10 +141,28 @@ struct TaskListView: View {
                     }
                 }
             }
-            .frame(height: 400)
+            .frame(height: 316)
         }
         .padding(16)
-        .task { await inbox.refreshIfStale(mcp: live.isActive ? live.mcp : nil) }
+        .task { if settings.isConfigured { await inbox.refreshIfStale(mcp: live.isActive ? live.mcp : nil) } }
+    }
+
+    private struct Maintenance: Identifiable {
+        let item: SLAReminder
+        let work: SLAWork
+        var id: String { item.completionID(work) }
+    }
+
+    private var maintenanceItems: [Maintenance] {
+        reports.reminders(at: clock.now).flatMap { item in
+            item.remaining.filter { matches(item.draft($0)) }.map { Maintenance(item: item, work: $0) }
+        }
+    }
+
+    private func matches(_ draft: EntryDraft) -> Bool {
+        (inbox.filterClient == nil || inbox.filterClient?.id == draft.client?.id) &&
+        (inbox.filterProject == nil || inbox.filterProject?.id == draft.project?.id) &&
+        (query.isEmpty || [draft.title, draft.client?.name, draft.project?.name].compactMap { $0 }.joined(separator: " ").localizedCaseInsensitiveContains(query))
     }
 
     private struct Group {
@@ -155,7 +223,7 @@ struct CaptureView: View {
                         .foregroundStyle(Theme.ink)
                 }
                 .buttonStyle(.plain)
-                WindowDragArea().frame(maxWidth: .infinity, minHeight: 24)
+                WindowDragArea().frame(maxWidth: .infinity).frame(height: 24)
                 Text(HotKey.captureDescription)
                     .font(.system(size: 10, weight: .semibold).monospaced())
                     .foregroundStyle(Theme.faint)
@@ -300,9 +368,7 @@ struct CaptureView: View {
                 let task = try await inbox.create(name: trimmed, client: draft.client, project: draft.project, due: dueDate)
                 name = ""
                 if focusNow {
-                    await focus.select(task)
-                    ui.tab = .focus
-                    ui.route = nil
+                    ui.compose(task.timerDraft)
                 } else {
                     focus.banner = inbox.matchesFilter(task)
                         ? "Added “\(trimmed)” to Moxie — it's at the top of Up next."
@@ -461,5 +527,12 @@ struct AddTodoRow: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+extension MoxieTask {
+    var timerDraft: EntryDraft {
+        EntryDraft(client: clientRef, project: projectRef, task: isTicket ? nil : Ref(id: id, name: name),
+                   ticket: sourceTicketId.map { Ref(id: $0, name: name) })
     }
 }

@@ -4,6 +4,7 @@ import SwiftUI
 struct EntryFields: View {
     @Binding var draft: EntryDraft
     var labelled = false
+    var showNotes = true
     @Environment(Catalog.self) private var catalog
     @State private var addingTicket = false
     @State private var addingTask = false
@@ -69,7 +70,7 @@ struct EntryFields: View {
                     onSelect: { ticket in draft.ticket = ticket.map { Ref(id: $0.id, name: $0.title) } }
                 )
             }
-            row("Notes", divider: false) {
+            if showNotes { row("Notes", divider: false) {
                 HStack(alignment: .top, spacing: 10) {
                     if !labelled {
                         Image(systemName: "text.bubble")
@@ -91,7 +92,7 @@ struct EntryFields: View {
                             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border))
                     }
                 }
-            }
+            } }
 
             if !labelled { Divider() }
             billableRow

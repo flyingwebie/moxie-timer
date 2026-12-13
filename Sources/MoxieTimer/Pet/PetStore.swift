@@ -80,6 +80,7 @@ final class PetStore {
         var mood: Double = 60
         var day: String = ""
         var saidHello = false
+        var rewardDay: String?
         /// Optional so state saved by older versions still decodes. Set once past stats are counted as XP.
         var seeded: Bool?
         /// Pets earned so far (raw values). Nil in state from older versions.
@@ -232,6 +233,7 @@ final class PetStore {
             state.seeded = true
         }
         bestStreak = state.bestStreak ?? 0
+        rewardDay = state.rewardDay ?? ""
         if let saved = state.unlocked {
             unlockedSpecies = Set(saved.compactMap(PetSpecies.init(rawValue:))).union([.blob])
         } else {
@@ -270,7 +272,55 @@ final class PetStore {
 
     // MARK: Tick
 
+    private(set) var rewardDay = ""
+    var rewardVisible = false
+    private var lastQuestionSpoken: Date = .distantPast
+    private var promptMoment: Moment?
+
+    func completeQuest(_ goal: DailyQuest, facts: PhraseFacts = PhraseFacts()) {
+        let day = StatsStore.key(.now)
+        guard settings.petEnabled, settings.showQuest, settings.quest == goal, state.rewardDay != day else { return }
+        state.rewardDay = day
+        rewardDay = day
+        gain(xp: 20, mood: 8)
+        save()
+        transient = (.celebrating, Date.now.addingTimeInterval(6))
+        rewardVisible = true
+        if goal == .invoice { prompt(.win, facts: facts) }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            self?.rewardVisible = false
+        }
+    }
+
+    func prompt(_ moment: Moment, facts supplied: PhraseFacts) {
+        guard settings.petEnabled, settings.prompts.enabled, !isInCall() else { return }
+        var facts = supplied
+        if facts.count == nil && moment != .review { facts.count = timer.running.count }
+        let owner = timer.clock(focus.block?.ownerID)
+        let task = owner?.session.isRunning == true ? owner : timer.working
+        facts.hasStep = !(task?.draft.nextStep ?? "").isEmpty
+        if settings.prompts.sayNames {
+            facts.name = settings.petUserName
+            facts.task = activity.currentTaskName
+        }
+        guard let text = settings.prompts.next(moment, facts: facts) else { return }
+        promptMoment = moment
+        lastLineAt = .now
+        lineIsDrift = false
+        lineUntil = Date.now.addingTimeInterval(9)
+        line = text
+        if moment == .back && Date.now.timeIntervalSince(lastQuestionSpoken) < 300 { return }
+        guard !settings.petVoiceImportantOnly || [.missed, .change, .focus, .review].contains(moment) else { return }
+        let previous = settings.prompts.spoken.last
+        voice.speak(text, moment: moment)
+        if settings.prompts.spoken.last != previous && [.missed,.change,.check].contains(moment) { lastQuestionSpoken = .now }
+    }
+
+    func question(_ moment: Moment) -> String? { promptMoment == moment ? line : nil }
+
     private func tick() {
+        voice.cancelIfSuppressed()
         guard settings.petEnabled else { return }
         let now = Date.now
         rollOverDayIfNeeded(now)
@@ -290,30 +340,30 @@ final class PetStore {
             }
             return
         }
-        prepareLines(now: now)
+        if settings.prompts.enabled { prepareLines(now: now) }
         trackContext(current: current, now: now)
 
         var events: [PetEvent] = []
         if today.focusSeconds > last.day.focusSeconds { gain(xp: (today.focusSeconds - last.day.focusSeconds) / 60) }
-        if today.blocksCompleted > last.day.blocksCompleted { gain(xp: 10, mood: 8); events.append(.blockDone) }
+        if today.blocksCompleted > last.day.blocksCompleted { gain(xp: 10, mood: 8); prompt(.focus, facts: PhraseFacts(minutes: focus.block.map { Int($0.length / 60) })); completeQuest(.focus) }
         if today.tasksDone > last.day.tasksDone { gain(xp: 20, mood: 12); events.append(.taskDone) }
-        if today.cameBack > last.day.cameBack { gain(xp: 5, mood: 6); events.append(.cameBack) }
+        if today.cameBack > last.day.cameBack { gain(xp: 5, mood: 6); prompt(.back, facts: PhraseFacts()) }
         if today.checkInsOnTask > last.day.checkInsOnTask { gain(xp: 2, mood: 2); events.append(.checkInYes) }
 
         if current.drift != last.drift {
             switch current.drift {
-            case .visual: gain(mood: -4); events.append(.driftStart); driftTimes.append(now)
+            case .visual: gain(mood: -4); driftTimes.append(now)
             case .notified: gain(mood: -3); events.append(.driftFirm)
-            case .prompted: gain(mood: -3); events.append(.driftPrompt)
+            case .prompted: break
             case .none: break
             }
         }
-        if current.nudge >= .notified, last.nudge < .notified { gain(mood: -2); events.append(.notTracking) }
+        if current.nudge >= .notified, last.nudge < .notified { gain(mood: -2) }
         if current.phase != last.phase {
             switch (last.phase, current.phase) {
             case (.warmup?, .focus?): events.append(.warmupDone)
             case (_, .onBreak?): events.append(.breakStart)
-            case (_, .breakOver?): events.append(.breakOver)
+            case (_, .breakOver?): events.append(.breakOver); completeQuest(.rest)
             default: break
             }
         }
@@ -323,7 +373,7 @@ final class PetStore {
         }
 
         // A long clean stretch of focus earns a word of praise.
-        let tracking = timer.session?.isRunning == true
+        let tracking = timer.working != nil
         if tracking, activity.drift == .none {
             let since = cleanFocusSince ?? now
             cleanFocusSince = since
@@ -353,7 +403,7 @@ final class PetStore {
             events.append(.newPet)
         }
         // Show the most important reaction of this tick.
-        if let event = events.max(by: { priority($0) < priority($1) }) { say(event) }
+        if !rewardVisible, let event = events.max(by: { priority($0) < priority($1) }) { say(event) }
 
         last = current
         last.level = level
@@ -369,7 +419,7 @@ final class PetStore {
     /// and lets the line library rewrite itself while nothing is going on.
     private func trackContext(current: Snapshot, now: Date) {
         driftTimes.removeAll { now.timeIntervalSince($0) > 3600 }
-        if timer.session?.isRunning == true {
+        if timer.working != nil {
             lastTrackingAt = now
             if workSince == nil { workSince = now }
         } else if now.timeIntervalSince(lastTrackingAt) > 600 {
@@ -390,7 +440,7 @@ final class PetStore {
             if let due = focus.target?.due, !due.isEmpty { return MoxieTask.dayFormatter.date(from: String(due.prefix(10))) }
             return timer.draft.task.flatMap { taskDue($0.id) }
         }()
-        let tracking = timer.session?.isRunning == true
+        let tracking = timer.working != nil
         return PetContext(
             now: now, blocksToday: today.blocksCompleted, tasksToday: today.tasksDone,
             focusMinutesToday: Int(today.focusSeconds / 60), driftsToday: today.drifts,
@@ -435,7 +485,7 @@ final class PetStore {
         if activity.drift >= .notified { expression = .upset }
         else if activity.drift == .visual || activity.nudge >= .visual { expression = .worried }
         else if let phase = focus.block?.phase, phase == .onBreak || phase == .breakDue || phase == .breakOver { expression = .sleeping }
-        else if timer.session?.isRunning == true { expression = .focused }
+        else if timer.working != nil { expression = .focused }
         else { expression = mood < 25 ? .worried : .idle }
     }
 
@@ -458,7 +508,8 @@ final class PetStore {
     @ObservationIgnored var taskDue: (String) -> Date? = { _ in nil }
 
     func say(_ event: PetEvent) {
-        guard !isInCall() else { return }
+        guard settings.prompts.enabled, !isInCall(), Date.now.timeIntervalSince(lastLineAt) > 9 else { return }
+        promptMoment = nil
         let now = Date.now
         let important = Self.importantEvents
         // Don't chatter: minor positive lines wait if something was said recently.
@@ -487,16 +538,16 @@ final class PetStore {
             transient = (celebrate ? .celebrating : .happy, now.addingTimeInterval(celebrate ? 5 : 3))
         }
         updateExpression(now: now)
-        if event == .taskDone || event == .levelUp || event == .newPet { NSSound(named: "Funk")?.play() }
 
-        let speakIt = !settings.petVoiceImportantOnly || important.contains(event)
+
+        let speakIt = settings.prompts.sayNames && (!settings.petVoiceImportantOnly || important.contains(event))
         if prepared == nil, usesAI(for: event), now.timeIntervalSince(lastAIAt) >= 60 {
             lastAIAt = now
             let placeholder = text
             // Speak once, after the AI answers, so the voice doesn't say two different lines.
             Task { await writeWithAI(event, rules: rules, context: context, replacing: placeholder, thenSpeak: speakIt ? spoken : nil) }
         } else if speakIt {
-            voice.speak(spoken)
+            voice.speak(spoken, moment: .win)
         }
         lastPrepareAt = .distantPast
     }
@@ -559,14 +610,14 @@ final class PetStore {
                              thenSpeak fallback: String?) async {
         let template = await aiLine(for: event, drift: activity.driftLabel, rules: rules, context: context, ahead: false)
         // Only swap if the built-in line is still showing.
-        guard line == placeholder else { return }
+        guard line == placeholder, settings.prompts.enabled, !isInCall(), Date.now < lineUntil else { return }
         if let template {
             let written = fill(template, for: event)
             memory.remember(template: template, said: written)
             line = PetSpeech.display(written)
-            if fallback != nil, !isInCall() { voice.speak(written) }
-        } else if let fallback, !isInCall() {
-            voice.speak(fallback)
+            if fallback != nil, settings.prompts.sayNames { voice.speak(written, moment: .win) }
+        } else if let fallback, settings.prompts.sayNames {
+            voice.speak(fallback, moment: .win)
         }
     }
 
@@ -681,7 +732,7 @@ final class PetStore {
     func poke() {
         transient = (.happy, Date.now.addingTimeInterval(2))
         lastLineAt = .distantPast
-        say(activity.drift != .none ? .driftStart : (timer.session?.isRunning == true ? .checkInYes : .hello))
+        say(activity.drift != .none ? .driftStart : (timer.working != nil ? .checkInYes : .hello))
     }
 
     private func save() {

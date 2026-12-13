@@ -37,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let model = AppModel.shared
             let panel = PanelController(model: model)
             panelController = panel
-            if !model.settings.isConfigured { model.ui.expand(route: .settings) }
+            if !model.settings.isConfigured { model.ui.home() }
 
             let overlay = BreakOverlayController(model: model)
             breakOverlay = overlay
@@ -46,15 +46,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             model.idle.onReturn = { [weak panel] in
                 panel?.setVisible(true)
-                model.ui.expand()
+                model.ui.home()
             }
 
-            // Not-tracking reminder: amber pill → notification → centred prompt.
+            // Not-tracking reminder: visual cue followed by one question.
             let prompt = NudgePromptController(model: model)
             nudgePrompt = prompt
             let notifier = Notifier.shared
             notifier.setUp()
-            if model.settings.trackingReminders { notifier.requestAuthorization() }
+            notifier.onReports = { [weak panel] in
+                panel?.setVisible(true)
+                model.ui.expand(route: .reports)
+            }
+            model.reports.notify = { message in notifier.reportAlert(message) }
+            model.reports.start { model.calls.inCall }
             notifier.onStart = { model.activity.startTracking(useSuggestion: model.activity.suggestion != nil) }
             notifier.onNotWorking = { model.activity.notWorking() }
             notifier.onOpen = { [weak panel] in
@@ -73,7 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.calls.onChange = { [weak overlay, weak prompt] in
                 // Hide the break screen and prompts when a call starts; show a waiting break once it ends.
                 overlay?.sync()
-                if model.calls.inCall { prompt?.hide() }
+                if model.calls.inCall { model.voice.stop(); model.pet.clearLine(); model.activity.silence(); prompt?.hide() }
                 model.callFollowUp.callStateChanged(inCall: model.calls.inCall)
             }
             model.activity.onPrompt = { [weak prompt] in
@@ -83,14 +88,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.activity.onDismissPrompt = { [weak prompt] in prompt?.hide() }
             model.activity.onReviewDue = { [weak panel] in
                 panel?.setVisible(true)
+                guard model.ui.route == nil else {
+                    model.timer.notice = "Time is ready for review in Today."
+                    return
+                }
+                model.ui.reviewDate = model.history.pending.last?.start ?? .now
                 model.ui.expand(route: .review)
-                NSSound(named: "Purr")?.play()
             }
 
             captureHotKey = HotKey { [weak panel] in
                 MainActor.assumeIsolated {
                     panel?.setVisible(true)
-                    model.ui.expand(route: .capture)
+                    model.ui.compose()
                 }
             }
         }
@@ -138,9 +147,19 @@ private struct MenuBarMenu: View {
     @Environment(CallDetector.self) private var calls
 
     var body: some View {
+        Button("Reports & SLAs…") {
+            delegate.panelController?.setVisible(true)
+            ui.expand(route: .reports)
+        }
+        Button("Insights…") { delegate.panelController?.setVisible(true); ui.home(.insights) }
+        Button("Weekly History…") { delegate.panelController?.setVisible(true); ui.home(.recent) }
+        Button("Tasks…") { delegate.panelController?.setVisible(true); ui.expand(route: .tasks) }
+        Button("Companions…") { delegate.panelController?.setVisible(true); ui.home(.pet) }
+        Divider()
         if !history.pending.isEmpty {
             Button("Review & Send (\(history.pending.count))…") {
                 delegate.panelController?.setVisible(true)
+                ui.reviewDate = history.pending.last?.start ?? .now
                 ui.expand(route: .review)
             }
             Divider()
@@ -153,31 +172,42 @@ private struct MenuBarMenu: View {
             Divider()
         }
         if let session = timer.session {
-            Button(session.isRunning ? "Pause" : "Resume") { timer.toggle() }
-            Button("Stop & Save") {
-                if !timer.canSaveCurrent {
+            Menu("Timers · \(timer.running.count) running") {
+                ForEach(timer.clocks) { item in
+                    Button(item.title + (item.session.isRunning ? " •" : " ⏸")) { timer.select(item.id) }
+                }
+                Button("Pause all") { timer.pauseAll() }
+            }
+            Button(session.isRunning ? "Pause" : "Resume") {
+                if session.isRunning { timer.pause() }
+                else if let item = timer.selected {
                     delegate.panelController?.setVisible(true)
-                    ui.tab = .timer
-                    ui.expand()
-                    timer.lastError = LogError.missingClientOrProject.localizedDescription
-                } else {
-                    Task { await timer.stopAndSave() }
+                    ui.resume(item, timer: timer)
                 }
             }
-            .disabled(timer.isSaving)
-            Button("Discard Timer") { timer.discard() }
+            Button("Stop & Save") {
+                guard let id = timer.selectedID else { return }
+                Task {
+                    await timer.stopAndSave(id)
+                    if timer.lastError != nil {
+                        delegate.panelController?.setVisible(true)
+                        ui.home()
+                    }
+                }
+            }.disabled(timer.isSaving)
+            Button("Timer Details…") { delegate.panelController?.setVisible(true); ui.expand(route: .details) }
         } else {
             Button("Start Timer") { timer.start() }
         }
         Divider()
-        Button("Capture Task…  (\(HotKey.captureDescription))") {
+        Button("New Timer…  (\(HotKey.captureDescription))") {
             delegate.panelController?.setVisible(true)
-            ui.expand(route: .capture)
+            ui.compose()
         }
         Button("Focus…") {
             delegate.panelController?.setVisible(true)
-            ui.tab = .focus
-            ui.expand()
+            if let owner = AppModel.shared.focus.block?.ownerID { timer.select(owner) }
+            ui.home(.focus)
         }
         Button("Add Time Entry…") {
             delegate.panelController?.setVisible(true)

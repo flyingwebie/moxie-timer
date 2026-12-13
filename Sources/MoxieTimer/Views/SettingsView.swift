@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct SettingsView: View {
+struct AccountSettings: View {
     @Environment(AppSettings.self) private var settings
     @Environment(Catalog.self) private var catalog
     @Environment(WidgetUI.self) private var ui
@@ -13,26 +13,7 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var settings = settings
 
-        ScrollView {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                if settings.isConfigured {
-                    Button { ui.route = nil } label: {
-                        Label("Settings", systemImage: "chevron.left")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Theme.ink)
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Text("Connect to Moxie").font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.ink)
-                }
-                WindowDragArea().frame(maxWidth: .infinity, minHeight: 24)
-                Button { ui.collapse() } label: {
-                    Image(systemName: "chevron.up").foregroundStyle(Theme.muted).frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-            }
-
             field("API key") {
                 SecureField("Paste your workspace API key", text: $settings.apiKey)
                     .textFieldStyle(.plain)
@@ -97,74 +78,12 @@ struct SettingsView: View {
             Divider()
 
             LiveTimerSettingsSection()
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("Keep widget above other windows", isOn: $settings.keepOnTop)
-                Toggle("Show on every Space & full-screen app", isOn: $settings.showOnAllSpaces)
-                Toggle("Close the card when I click outside it", isOn: $settings.closeOnOutsideClick)
-                Toggle("Open at login", isOn: $settings.launchAtLogin)
-            }
-            .toggleStyle(.switch)
-            .tint(Theme.navy)
-            .controlSize(.small)
-            .font(.system(size: 12))
-
-            Divider()
-
-            FocusSettingsSection()
-
-            Divider()
-
-            ReviewSettingsSection()
-
-            Divider()
-
-            DistractionSettingsSection()
-
-            Divider()
-
-            CallSettingsSection()
-
-            Divider()
-
-            Text("The pet and its voice have their own tab: Pet & Voice.")
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.muted)
-
-            Divider()
-
-            AISettingsSection()
-
-            Divider()
-
-            DataSettingsSection()
-
-            Divider()
-
-            UpdatesSection()
-
-            Divider()
-
-            HStack {
-                Button("Hide widget") { ui.onVisibilityRequest?(false) }
-                    .buttonStyle(ChipButtonStyle())
-                Spacer()
-                Button("Quit Moxie Timer") { NSApp.terminate(nil) }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.danger)
-            }
-
             Text("In Moxie open Custom API and choose Enable, then copy the API key and the workspace base URL shown there. The key is stored in your Mac's Keychain.\n\nUnofficial app — not affiliated with or endorsed by Moxie. Provided as is, without warranty; use at your own risk.")
                 .font(.system(size: 10))
                 .foregroundStyle(Theme.faint)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16)
-        }
-        .frame(height: 580)
+
     }
 
     private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {

@@ -21,7 +21,10 @@ struct ManualEntryView: View {
 
     /// True once `editing` is a sent entry (local copy or one found only in Moxie) that can be edited or
     /// deleted directly in Moxie through MCP.
-    private var editingIsRemote: Bool { editing?.moxieId != nil && AppModel.shared.live.isActive }
+    private var editingIsRemote: Bool {
+        guard let id = editing?.moxieId, AppModel.shared.live.isActive else { return false }
+        return MoxieEntriesCache.shared.entry(moxieId: id)?.isInvoiced != true
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -181,17 +184,19 @@ struct ManualEntryView: View {
         Task {
             defer { isSaving = false }
             do {
-                guard end > start else { throw LogError.invalidRange }
+                guard end > start, end <= .now else { throw LogError.invalidRange }
                 if let editing {
                     if editing.moxieId != nil {
                         try await MoxieEntryEditing.edit(editing, start: start, end: end, draft: draft, history: history)
                     } else {
+                        guard editing.editable, !timer.inFlight.contains(editing.id), history.entries.contains(editing) else { throw LogError.changed }
                         var entry = editing
-                        entry.start = start
-                        entry.end = end
+                        entry.start = start.wholeSecond
+                        entry.end = end.wholeSecond
+                        guard entry.start < entry.end else { throw LogError.invalidRange }
                         entry.draft = draft
                         entry.sendError = nil
-                        history.update(entry)
+                        guard history.replace([editing], with: [entry]) else { throw LogError.changed }
                     }
                 } else {
                     _ = try await timer.log(start: start, end: end, draft: draft)

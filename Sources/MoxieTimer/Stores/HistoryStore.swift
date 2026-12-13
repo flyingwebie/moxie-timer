@@ -9,7 +9,7 @@ final class HistoryStore {
         let day: Date
         let entries: [LoggedEntry]
         var id: Date { day }
-        var total: TimeInterval { entries.reduce(0) { $0 + $1.duration } }
+        var total: TimeInterval { Billing.tracked(entries) }
     }
 
     private(set) var entries: [LoggedEntry] = []
@@ -22,24 +22,84 @@ final class HistoryStore {
     }()
 
     init() {
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([LoggedEntry].self, from: data) {
-            entries = decoded
-        }
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        do { entries = try JSONDecoder().decode([LoggedEntry].self, from: Data(contentsOf: fileURL)) }
+        catch { loadFailed = true; storageError = "History could not be read. The original file is untouched. " + error.localizedDescription }
     }
 
-    func add(_ entry: LoggedEntry) {
-        entries.insert(entry, at: 0)
-        entries.sort { $0.start > $1.start }
-        if entries.count > 1000 { entries.removeLast(entries.count - 1000) }
-        persist()
+    private var loadFailed = false
+    var storageError: String?
+    func add(_ entry: LoggedEntry) { _ = replace([], with: [entry]) }
+
+    /// Commit all parts of a split together. Never evict unsent time.
+    @discardableResult
+    func replace(_ old: [LoggedEntry], with new: [LoggedEntry]) -> Bool {
+        guard !loadFailed, old.allSatisfy({ entries.contains($0) }) else { return false }
+        let removing = Set(old.map(\.id))
+        let existing = Set(entries.map(\.id)).subtracting(removing)
+        guard existing.isDisjoint(with: new.map(\.id)), Set(new.map(\.id)).count == new.count else { return false }
+        let previous = entries
+        entries = (entries.filter { !removing.contains($0.id) } + new).sorted { $0.start > $1.start }
+        if !persist() { entries = previous; return false }
+        return true
+    }
+
+    func applyAllocation(old: [LoggedEntry], parts: [LoggedEntry]) -> Bool {
+        guard old.allSatisfy(\.editable), !old.isEmpty else { return false }
+        let groups = Set(old.compactMap { $0.allocation?.group })
+        let siblings = entries.filter { item in
+            guard let group = item.allocation?.group else { return false }
+            return groups.contains(group) && !old.contains(item)
+        }
+        let source = AllocationSource(group: UUID(), originals: Billing.originals(old + siblings))
+        var result = parts + siblings
+        if result.isEmpty, let item = old.first {
+            var excluded = item
+            excluded.pending = nil
+            excluded.localOnly = true
+            excluded.draft.isBillable = false
+            result = [excluded]
+        }
+        for index in result.indices { result[index].allocation = source }
+        return replace(old + siblings, with: result)
+    }
+
+    func canUndoAllocation(_ group: UUID) -> Bool {
+        let rows = entries.filter { $0.allocation?.group == group }
+        return !rows.isEmpty && rows.allSatisfy { $0.editable || $0.localOnly == true }
+    }
+
+    func undoAllocation(_ group: UUID) {
+        let rows = entries.filter { $0.allocation?.group == group }
+        guard canUndoAllocation(group), let originals = rows.first?.allocation?.originals else { return }
+        replace(rows, with: originals)
+    }
+
+    /// Restore the exact removed spans as additional held time. Recalculate
+    /// overlaps in Review rather than changing the duration of a neighbouring job.
+    func restoreIdle(_ entry: LoggedEntry) {
+        guard entry.editable, entry.allocation == nil, let removed = entry.excludedIdle else { return }
+        var original = entry
+        original.excludedIdle = nil
+        let restored = removed.compactMap { span -> LoggedEntry? in
+            guard span.start.wholeSecond < span.end.wholeSecond else { return nil }
+            return original.piece(from: span.start.wholeSecond, to: span.end.wholeSecond)
+        }
+        replace([entry], with: [original] + restored)
+    }
+
+    func verify(_ item: LoggedEntry, sent: Bool) {
+        guard item.needsVerification == true, entries.contains(item) else { return }
+        var copy = item
+        copy.needsVerification = nil
+        copy.sendError = nil
+        if sent { copy.pending = nil }
+        update(copy)
     }
 
     func update(_ entry: LoggedEntry) {
-        guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
-        entries[index] = entry
-        entries.sort { $0.start > $1.start }
-        persist()
+        guard let old = entries.first(where: { $0.id == entry.id }) else { return }
+        replace([old], with: [entry])
     }
 
     /// Entries held for review, oldest first.
@@ -48,17 +108,17 @@ final class HistoryStore {
     }
 
     func remove(_ entry: LoggedEntry) {
-        entries.removeAll { $0.id == entry.id }
-        persist()
+        guard entry.needsVerification != true else { return }
+        replace([entry], with: [])
     }
 
     func total(today now: Date) -> TimeInterval {
-        entries.filter { Calendar.current.isDate($0.start, inSameDayAs: now) }.reduce(0) { $0 + $1.duration }
+        Billing.tracked(entries, in: Calendar.current.dateInterval(of: .day, for: now))
     }
 
     func total(week now: Date) -> TimeInterval {
         guard let week = Calendar.current.dateInterval(of: .weekOfYear, for: now) else { return 0 }
-        return entries.filter { week.contains($0.start) }.reduce(0) { $0 + $1.duration }
+        return Billing.tracked(entries, in: week)
     }
 
     func entries(in interval: DateInterval) -> [LoggedEntry] {
@@ -66,7 +126,7 @@ final class HistoryStore {
     }
 
     func total(in interval: DateInterval) -> TimeInterval {
-        entries(in: interval).reduce(0) { $0 + $1.duration }
+        Billing.tracked(entries, in: interval)
     }
 
     /// Day groups for entries that started inside `interval`, newest day first.
@@ -114,13 +174,10 @@ final class HistoryStore {
     @discardableResult
     func restore(_ backup: Backup) -> Int {
         guard let saved = try? JSONDecoder().decode([LoggedEntry].self, from: Data(contentsOf: backup.url)) else { return 0 }
-        let known = Set(entries.map(\.id))
+        let known = Set((entries + Billing.originals(entries)).map(\.id))
         let missing = saved.filter { !known.contains($0.id) }
         guard !missing.isEmpty else { return 0 }
-        entries.append(contentsOf: missing)
-        entries.sort { $0.start > $1.start }
-        persist()
-        return missing.count
+        return replace([], with: missing) ? missing.count : 0
     }
 
     private func backUpIfNeeded() {
@@ -136,12 +193,15 @@ final class HistoryStore {
         }
     }
 
-    private func persist() {
+    @discardableResult private func persist() -> Bool {
         backUpIfNeeded()
         do {
             try JSONEncoder().encode(entries).write(to: fileURL, options: .atomic)
+            storageError = nil
+            return true
         } catch {
-            NSLog("MoxieTimer: failed to save history: \(error)")
+            storageError = error.localizedDescription
+            return false
         }
     }
 }

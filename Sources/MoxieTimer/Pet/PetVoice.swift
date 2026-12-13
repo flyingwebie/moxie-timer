@@ -194,7 +194,33 @@ final class PetVoice {
     // MARK: Speaking
 
     /// Says a pet line (markup included). A newer line replaces one that hasn't started yet.
-    func speak(_ text: String) {
+    @ObservationIgnored var inCall: () -> Bool = { false }
+    @ObservationIgnored var onBreak: () -> Bool = { false }
+    @ObservationIgnored private var expiry: Date?
+    private var allowed: Bool {
+        guard !inCall() else { return false }
+        guard let expiry else { return true }
+        return Date.now < expiry && !onBreak() && settings.petEnabled && !settings.prompts.silent(at: .now)
+    }
+
+    func cancelIfSuppressed() {
+        if expiry != nil && (inCall() || onBreak() || !settings.petEnabled || settings.prompts.silent(at: .now)) {
+            stop()
+            expiry = nil
+        }
+    }
+
+    func preview(_ text: String) {
+        guard !inCall() else { return }
+        if engine == .off { expiry = nil; speakWithSystem(text) } else { speak(text) }
+    }
+
+    func speak(_ text: String, moment: Moment? = nil) {
+        guard !inCall(), engine != .off else { return }
+        if let moment {
+            guard settings.petEnabled, !onBreak(), settings.prompts.reserve(moment, at: .now) else { return }
+            expiry = Date.now.addingTimeInterval(15)
+        } else { expiry = nil }
         guard engine != .off, PetSpeech.hasWords(text) else { return }
         lastUse = .now
         lastError = nil
@@ -538,6 +564,7 @@ final class PetVoice {
     }
 
     private func play(_ url: URL) throws {
+        guard allowed else { return }
         let file = try AVAudioFile(forReading: url)
         let engine = audioEngine ?? AVAudioEngine()
         let player = self.player ?? AVAudioPlayerNode()

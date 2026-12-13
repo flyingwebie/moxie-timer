@@ -138,10 +138,9 @@ struct WeekChart: View {
     private func weekBars() -> [Bar] {
         let calendar = Calendar.current
         guard let interval = calendar.dateInterval(of: .weekOfYear, for: week ?? clock.now) else { return [] }
-        let entries = history.entries(in: interval)
         return (0..<7).compactMap { offset in
             guard let day = calendar.date(byAdding: .day, value: offset, to: interval.start) else { return nil }
-            let tracked = entries.filter { calendar.isDate($0.start, inSameDayAs: day) }.reduce(0) { $0 + $1.duration }
+            let tracked = history.total(today: day)
             return Bar(date: day, tracked: tracked, focus: stats.day(day).focusSeconds)
         }
     }

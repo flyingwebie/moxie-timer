@@ -8,6 +8,7 @@ import Observation
 final class CallFollowUp {
     struct Offer: Identifiable {
         let id = UUID()
+        var clockID: UUID?
         var taskName: String?
         var callStart: Date
         var callEnd: Date
@@ -21,6 +22,7 @@ final class CallFollowUp {
 
     @ObservationIgnored private let timer: TimerStore
     @ObservationIgnored private let ui: WidgetUI
+    @ObservationIgnored private var clockID: UUID?
     @ObservationIgnored private var callStart: Date?
     @ObservationIgnored private var pausedAtCallStart = false
     @ObservationIgnored private var draftAtCallStart: EntryDraft?
@@ -40,6 +42,7 @@ final class CallFollowUp {
     func callStateChanged(inCall: Bool) {
         if inCall {
             callStart = .now
+            clockID = timer.selectedID
             draftAtCallStart = timer.session != nil ? timer.draft : nil
             pausedAtCallStart = timer.session?.isRunning == false
         } else {
@@ -53,8 +56,8 @@ final class CallFollowUp {
         let end = Date.now
         guard end.timeIntervalSince(start) >= Self.minCallLength else { return }
 
-        let stillPaused = timer.session?.isRunning == false
-        let sameTask = sameWork(timer.draft, draftAtCallStart)
+        let stillPaused = timer.clock(clockID)?.session.isRunning == false
+        let sameTask = sameWork(timer.clock(clockID)?.draft ?? timer.draft, draftAtCallStart)
         let canResume = draftAtCallStart != nil && stillPaused && sameTask
 
         // Approximation: if it was running when the call started and is still running (not paused) now,
@@ -63,7 +66,7 @@ final class CallFollowUp {
         let canLogCall = !trackedThroughout
 
         guard canResume || canLogCall else { return }
-        offer = Offer(taskName: draftAtCallStart?.task?.name ?? draftAtCallStart?.ticket?.name,
+        offer = Offer(clockID: clockID, taskName: draftAtCallStart?.task?.name ?? draftAtCallStart?.ticket?.name,
                        callStart: start, callEnd: end, canResume: canResume, canLogCall: canLogCall)
         scheduleAutoDismiss()
     }
@@ -75,7 +78,7 @@ final class CallFollowUp {
 
     /// Resumes the task that was paused for the call.
     func resume() {
-        timer.resume()
+        if let item = timer.clock(offer?.clockID) { ui.resume(item, timer: timer) }
         dismiss()
     }
 

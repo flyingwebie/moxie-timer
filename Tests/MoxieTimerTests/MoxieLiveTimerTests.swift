@@ -1,11 +1,8 @@
 import XCTest
 @testable import MoxieTimer
 
-/// `MoxieLiveTimer` talks to Moxie over the network for everything interesting (poll, start, stop…).
-/// Without mocking `MoxieMCP`/`URLSession` (out of scope here — see the task brief's guidance to skip
-/// anything that would need a heavier refactor), the only safe-to-exercise surface is the `isActive`
-/// short-circuit every mirroring method starts with: not connected (no Keychain tokens, via the test
-/// seam) and not stopping/active, so each call below returns before it would ever reach the network.
+/// Offline short circuits. ParallelTimerTests also exercises connected behaviour
+/// with an in-memory mirror transport and no Keychain or network access.
 @MainActor
 final class MoxieLiveTimerTests: MoxieTestCase {
     func makeLive() -> MoxieLiveTimer {

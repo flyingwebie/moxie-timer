@@ -1,13 +1,19 @@
 import AppKit
 import Observation
 
-/// Keeps the widget's timer and Moxie's own live timer in step through the MCP server, so the widget,
-/// the Moxie web app and AI assistants all show the same clock.
-///
-/// The widget's timer stays the source of exact numbers (backdating, duration edits). Moxie's timer
-/// mirrors start / pause / resume / discard; on stop Moxie saves the entry and we then correct its
-/// times and links with `time_entries_update`. A timer started elsewhere is adopted; one stopped
-/// elsewhere (already saved in Moxie) is dropped here without saving twice.
+@MainActor protocol TimerMirrorService: AnyObject {
+    func timerGet() async throws -> MoxieTimeEntry?
+    func timerStart(_ draft: EntryDraft) async throws -> MoxieTimeEntry?
+    func timerPause() async throws
+    func timerResume() async throws
+    func timerDiscard() async throws
+    func listEntries(earliest: Date, latest: Date) async throws -> [MoxieRemoteEntry]
+}
+
+extension MoxieMCP: TimerMirrorService {}
+
+/// Only TimerStore.mirrorID may control the live clock. Confirm identity before
+/// mutations, including after relaunch. Entries go through the local review ledger.
 @MainActor @Observable
 final class MoxieLiveTimer {
     private(set) var isConnected: Bool
@@ -25,7 +31,11 @@ final class MoxieLiveTimer {
         didSet { UserDefaults.standard.set(remoteActive, forKey: "mcpRemoteActive") }
     }
 
-    /// A timer found running in Moxie while nothing is running here: offered, not auto-adopted.
+    /// Use the server identity, never the selected row or the task title.
+    private var identity: String? {
+        get { UserDefaults.standard.string(forKey: "mirrorIdentity") }
+        set { UserDefaults.standard.set(newValue, forKey: "mirrorIdentity") }
+    }
     private(set) var pendingRemote: MoxieTimeEntry?
 
     var isActive: Bool { isConnected && enabled }
@@ -33,6 +43,10 @@ final class MoxieLiveTimer {
     @ObservationIgnored private let auth: MCPAuth
     /// Shared MCP client; other features (tickets, entries, dashboard) call Moxie through it.
     @ObservationIgnored private(set) lazy var mcp = MoxieMCP(auth: auth)
+    @ObservationIgnored private var transport: TimerMirrorService?
+    var service: TimerMirrorService { transport ?? mcp }
+    func waitForQueue() async { await queue?.value }
+
     @ObservationIgnored weak var timer: TimerStore?
     @ObservationIgnored private var queue: Task<Void, Never>?
     @ObservationIgnored private var poller: Timer?
@@ -44,9 +58,10 @@ final class MoxieLiveTimer {
 
     /// `skipKeychainForTesting` forwards to `MCPAuth`'s own Keychain seam, so tests never trigger a
     /// one-time system access prompt for the "mcpTokens" item.
-    init(skipKeychainForTesting: Bool = false) {
+    init(skipKeychainForTesting: Bool = false, service: TimerMirrorService? = nil) {
+        transport = service
         auth = MCPAuth(skipKeychainForTesting: skipKeychainForTesting)
-        isConnected = auth.isSignedIn
+        isConnected = service != nil || auth.isSignedIn
         enabled = UserDefaults.standard.object(forKey: "mcpLiveTimer") as? Bool ?? true
         remoteActive = UserDefaults.standard.bool(forKey: "mcpRemoteActive")
         let poller = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
@@ -69,7 +84,7 @@ final class MoxieLiveTimer {
         do {
             try await auth.signIn()
             isConnected = true
-            _ = try await mcp.timerGet()  // proves the token works end to end
+            _ = try await service.timerGet()  // proves the token works end to end
             lastSync = .now
             poll()
         } catch {
@@ -88,46 +103,77 @@ final class MoxieLiveTimer {
     // MARK: Mirroring local actions (fire and forget, in order)
 
     func started(_ draft: EntryDraft) {
-        guard isActive else { return }
-        pendingRemote = nil
+        guard isActive, let owner = timer?.mirrorID else { return }
         generation += 1
         enqueue {
-            guard let result = try await self.mcp.timerStart(draft) else {
-                self.remoteActive = true
+            guard self.timer?.mirrorID == owner else { return }
+            if let other = try await self.service.timerGet() {
+                self.pendingRemote = other
+                if self.timer?.mirrorID == owner { self.timer?.detachMirror() }
                 return
             }
-            if Self.isOurs(result, draft) {
-                self.remoteActive = true
-            } else {
-                // Moxie ignores timer_start while one is already running, and returns that one unchanged:
-                // ours isn't mirrored there until the existing timer is stopped or discarded in Moxie.
-                self.remoteActive = false
-                self.timer?.lastError =
-                    "Moxie already has a timer running on \(Self.workLabel(result.draft)) — this timer isn't mirrored there until you stop or discard that one in Moxie."
+            guard self.timer?.mirrorID == owner else { return }
+            let started = try await self.service.timerStart(draft)
+            let result: MoxieTimeEntry?
+            if let started { result = started } else { result = try await self.service.timerGet() }
+            guard let result, Self.isOurs(result, draft), !Self.key(result).isEmpty else {
+                self.pendingRemote = result
+                if self.timer?.mirrorID == owner { self.timer?.detachMirror() }
+                return
             }
+            self.identity = Self.key(result)
+            self.remoteActive = true
         }
     }
 
+    private func ownsRemote() async throws -> Bool {
+        guard remoteActive, let identity, !identity.isEmpty,
+              let remote = try await service.timerGet() else { return false }
+        return Self.key(remote) == identity
+    }
+
     func paused() {
-        guard isActive, remoteActive else { return }
-        enqueue { try await self.mcp.timerPause() }
+        guard isActive else { return }
+        generation += 1
+        enqueue { if try await self.ownsRemote() { try await self.service.timerPause() } }
     }
 
     func resumed() {
-        guard isActive, remoteActive else { return }
-        enqueue { try await self.mcp.timerResume() }
+        guard isActive else { return }
+        generation += 1
+        enqueue { if try await self.ownsRemote() { try await self.service.timerResume() } }
     }
 
-    /// The local time is being thrown away or kept locally (held for review): drop Moxie's copy.
     func discarded() {
-        guard isActive, remoteActive else { return }
-        remoteActive = false
+        guard isActive else { return }
         generation += 1
-        enqueue { try await self.mcp.timerDiscard() }
+        enqueue {
+            if try await self.ownsRemote() { try await self.service.timerDiscard() }
+            self.remoteActive = false
+            self.identity = nil
+        }
+    }
+
+    func releaseMirror() async -> Bool {
+        guard isActive else { return false }
+        generation += 1
+        isStopping = true
+        defer { isStopping = false }
+        await queue?.value
+        do {
+            guard try await ownsRemote() else { return false }
+            try await service.timerDiscard()
+            remoteActive = false
+            identity = nil
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
     }
 
     /// Stops Moxie's timer (which saves the entry) and sets the exact times and links.
-    /// Returns nil when Moxie's timer isn't ours to stop, so the caller saves the usual way.
+    /// A nil result is inconclusive. Require verification before a retry.
     func stop(start: Date, end: Date, draft: EntryDraft) async -> (entry: MoxieTimeEntry, warning: String?)? {
         guard isActive, remoteActive else { return nil }
         isStopping = true
@@ -135,6 +181,7 @@ final class MoxieLiveTimer {
         defer { isStopping = false }
         await queue?.value
         do {
+            guard try await ownsRemote() else { return nil }
             guard let stopped = try await mcp.timerStop(), let id = stopped.id else {
                 remoteActive = false
                 return nil
@@ -148,7 +195,7 @@ final class MoxieLiveTimer {
                 return (stopped, "Saved in Moxie, but its times or links couldn't be corrected: \(error.localizedDescription)")
             }
         } catch {
-            // Moxie's timer state is unknown; fall back to a normal save rather than lose the time.
+            // Status unknown. Never post another entry based on this response.
             remoteActive = false
             lastError = error.localizedDescription
             return nil
@@ -161,43 +208,67 @@ final class MoxieLiveTimer {
         guard isActive, !isStopping, let timer else { return }
         enqueue {
             let asked = self.generation
-            let remote = try await self.mcp.timerGet()
+            let remote = try await self.service.timerGet()
             self.lastSync = .now
             // The timer changed here while Moxie answered: its reply is already out of date.
             guard !self.isStopping, asked == self.generation else { return }
-            switch (timer.session, remote) {
-            case (nil, let remote?):
-                // Started in Moxie (web app, phone, an AI assistant): offer it, don't take it silently.
-                if Self.key(remote) == self.ignoredRemoteKey {
-                    self.pendingRemote = nil
-                } else {
-                    self.pendingRemote = remote
+            if let id = timer.mirrorID, let item = timer.clock(id) {
+                if !self.remoteActive {
+                    // A previous start was interrupted. Only reattach a previously
+                    // confirmed identity. Everything else requires explicit review.
+                    if let remote, let identity = self.identity, Self.key(remote) == identity {
+                        self.remoteActive = true
+                    } else {
+                        timer.detachMirror()
+                        self.pendingRemote = remote
+                        timer.notice = "Live sync wasn’t confirmed. Check Moxie before sending."
+                        return
+                    }
                 }
-            case (nil, nil):
+                if let remote, self.identity == nil {
+                    // Migrate old single-clock links only when the start and links agree.
+                    if let start = remote.start, abs(start.timeIntervalSince(item.session.start(at: .now))) < 2,
+                       Self.isOurs(remote, item.draft, now: start) {
+                        self.identity = Self.key(remote)
+                    } else {
+                        self.remoteActive = false
+                        timer.detachMirror()
+                        self.pendingRemote = remote
+                        return
+                    }
+                }
+                guard let remote, self.identity != nil, Self.key(remote) == self.identity else {
+                    self.remoteActive = false
+                    self.identity = nil
+                    timer.remoteEnded()
+                    self.pendingRemote = remote
+                    return
+                }
                 self.pendingRemote = nil
-                self.ignoredRemoteKey = nil
-            case (_?, nil) where self.remoteActive:
-                // Stopped or discarded in Moxie, where it's already saved: don't save it a second time.
+                if remote.isPaused == item.session.isRunning {
+                    timer.setRunning(!remote.isPaused, id: id, mirror: false)
+                }
+            } else {
                 self.remoteActive = false
-                timer.dropSession(notice: "The timer was stopped in Moxie, so it's saved there.")
-            case let (session?, remote?) where self.remoteActive:
-                // Paused / resumed in Moxie.
-                self.pendingRemote = nil
-                if remote.isPaused, session.isRunning { timer.pause(mirror: false) }
-                if !remote.isPaused, !session.isRunning { timer.resume(mirror: false) }
-            default:
-                break
+                if let remote, Self.key(remote) != self.ignoredRemoteKey {
+                    self.pendingRemote = remote
+                } else {
+                    self.pendingRemote = nil
+                    if remote == nil { self.ignoredRemoteKey = nil }
+                }
             }
         }
     }
 
     /// Adopts the offered remote timer — same as `TimerStore.adopt`, picked by the user.
     func acceptPendingRemote() {
-        guard let remote = pendingRemote, let timer else { return }
+        guard let remote = pendingRemote, remote.start != nil, !Self.key(remote).isEmpty,
+              let timer, timer.mirrorID == nil else { return }
         pendingRemote = nil
         ignoredRemoteKey = nil
-        timer.adopt(remote)
-        remoteActive = true
+        timer.adopt(remote, alongside: true)
+        identity = Self.key(remote)
+        remoteActive = timer.mirrorID != nil
     }
 
     /// Leaves the remote timer running in Moxie untouched, and stops re-offering this same one.
@@ -209,11 +280,14 @@ final class MoxieLiveTimer {
 
     /// Permanently deletes the offered timer in Moxie without saving it. The caller must confirm first.
     func discardPendingRemote() {
-        guard pendingRemote != nil else { return }
+        guard let offered = pendingRemote else { return }
         pendingRemote = nil
         ignoredRemoteKey = nil
         generation += 1
-        enqueue { try await self.mcp.timerDiscard() }
+        enqueue {
+            guard let other = try await self.service.timerGet(), !Self.key(other).isEmpty, Self.key(other) == Self.key(offered) else { return }
+            try await self.service.timerDiscard()
+        }
     }
 
     /// Clears any pending offer without touching Moxie (e.g. the user started a local timer instead).
@@ -225,7 +299,7 @@ final class MoxieLiveTimer {
     /// minutes ago (Moxie kept an older timer) or its links conflict with ours. Links missing from the reply
     /// count as matching, so a terse reply doesn't break mirroring.
     static func isOurs(_ remote: MoxieTimeEntry, _ draft: EntryDraft, now: Date = .now) -> Bool {
-        if let start = remote.start, now.timeIntervalSince(start) > 120 { return false }
+        if let start = remote.start, abs(now.timeIntervalSince(start)) > 120 { return false }
         func agrees(_ id: String?, _ ref: Ref?) -> Bool {
             guard let id, !id.isEmpty else { return true }
             return id == ref?.id
@@ -240,7 +314,8 @@ final class MoxieLiveTimer {
 
     /// Identifies a remote timer across polls, so a dismissed one isn't re-offered.
     private static func key(_ entry: MoxieTimeEntry) -> String {
-        entry.id ?? entry.timerStart ?? ""
+        if let id = entry.id, !id.isEmpty { return id }
+        return entry.timerStart ?? ""
     }
 
     private func enqueue(_ work: @escaping @MainActor () async throws -> Void) {

@@ -11,7 +11,8 @@
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-native-3B4C93)
 ![Unofficial](https://img.shields.io/badge/Moxie-unofficial-orange)
 
-<img src="docs/images/hero.png" alt="Moxie Timer: a floating widget with a focus inbox, focus blocks and a pet" width="100%">
+<img src="docs/images/workspace/timer.png" alt="Pip with two running timers and a paused proposal" width="47%">
+<img src="docs/images/workspace/capture.png" alt="Start a parallel timer or switch to another project" width="47%">
 
 </div>
 
@@ -22,14 +23,15 @@
 ## Why
 
 Opening a browser tab to start a timer is exactly the moment you get distracted. Moxie Timer lives in a small pill
-that floats above your work on every Space:
+that floats above your work on every Space.
 
-<p align="center"><img src="docs/images/pill.png" width="475" alt="The floating pill: pet, add, call and the running timer"></p>
+Press **⌃⌥Space** to start a timer from any app. Enter a task or just press Return and sort it out later.
+A quick timer stays local until you assign a client and send it. Use **Tasks** to create a task in Moxie.
 
-Click it and you get a card with everything you need: name the one thing, focus on it, log honest time, and send it to
-Moxie when you're ready. It's built for people who lose track easily, ADHD brains included.
-
-- ⏱ **One-click timer:** start, pause and stop from the pill or the menu bar. A running timer survives quitting.
+- ⏱ **Multiple timers** run across projects and survive quitting. Choose **Switch** to pause the current one,
+  **Run both timers** for parallel work, or **Pause all others** when several are active. Click the count in
+  the pill to choose which timer to see. Mark exports and other unattended work as **Background** so you
+  can still get a reminder when you start working on something else.
 - 🎯 **Focus mode:** type a task, link it to a client and project, press Enter and you're focused. One task at a
   time, a tiny first step, adaptive focus blocks and real breaks.
 - 🧾 **Time you can trust:** entries wait for your end-of-day review, with gap filling and "not tracking" reminders.
@@ -40,7 +42,7 @@ Moxie when you're ready. It's built for people who lose track easily, ADHD brain
 
 ## Focus mode
 
-<img src="docs/images/focus.png" alt="The Focus home with the quick-start box and Up next, and a running focus block" width="100%">
+<p align="center"><img src="docs/images/workspace/focus.png" alt="A focus block with a saved next step" width="488"></p>
 
 How it works:
 
@@ -59,37 +61,42 @@ More detail:
 - **Tiny first step:** write, or let AI suggest, a 2-minute first action. It stays visible while you work.
 - **Adaptive blocks:** a 5-minute warm-up, then focus. The suggested length grows after a block you finish and shrinks
   after one you stop early (15–90 min). When it ends, a full-screen break appears (snooze once for 5 min).
-- **Always in sight:** the pill shows the task and the time left. **Focus on this** turns a plain timer into a block
-  without losing the time already tracked.
-- **Quick capture:** press **⌃⌥Space** anywhere to add a task straight to Moxie, assigned to you. **Add & focus now**
-  is the main button (Enter); **Add for later** keeps it in Up next.
-- **Staying on task:** mark distracting apps and sites. Drift to one and the pill turns amber with "Back to: *task*",
-  then a notification, then a prompt: **Back to it**, **Back, drop N min**, **Take a break** or **It's for work**.
-  Optional check-ins ask "Still on *task*?" every 20 minutes.
+- **Focus on this** starts a block on one timer. Selecting another timer leaves the block attached to its task.
+  Switching away pauses that task and its block. End the block to keep tracking without a countdown.
+- **Staying on task** includes a visual reminder after one active minute without a timer, a question after
+  five minutes and an optional check-in every 25 minutes. Mark distracting apps and sites in Settings.
+  After three minutes away from the task, return, switch, or tell the widget this is work.
 - **Finish** saves the time and clears the task from Up next. Closing tasks and tickets in Moxie from the widget is
-  opt-in (Settings → Focus).
+  opt-in (Settings → Focus & breaks).
 
 ## Time you can trust
 
-<img src="docs/images/time.png" alt="Timer with editable start and duration, and the Recent tab with entry details" width="100%">
+<img src="docs/images/workspace/review.png" alt="Reviewing a 12-minute overlap and previewing a €174 estimate" width="100%">
 
-- **Hold for review (default):** stopping keeps the entry on your Mac, so you can stop now and choose the client or
-  project later. At your review time (default 17:30) **Review & send** shows held entries per day and the **untracked
-  gaps** in your work hours, which you can fill with one click. Then everything goes to Moxie at once.
+- **Today** shows held entries, untracked gaps, original intervals and running clocks. Stop holds entries
+  on this Mac by default. You can fill or dismiss gaps, restore idle time and review the day at 17:30.
+- **Resolve shared time** before sending. Time tracked counts each second once, while Timer total sums
+  all tasks. Assign the overlap to one task, split it, or bill neither. You can undo a split before sending.
+- **Settings → Timers & billing** lets you set client rates and project overrides. Estimates stay local
+  and separate by currency. Check the preview and confirm the entries you want sent. This creates time
+  records only. Invoicing and payment happen separately.
+- **Live sync** mirrors one eligible clock when connected. Other clocks keep running locally. A stop
+  records the work locally before releasing the linked live timer. If a save is uncertain, check Moxie
+  and use **Verify** in Review before trying again.
 - **Edit as you go:** ±5/±15 minute nudges, and type a start time or a duration (`45m`, `1.5h`, `1:30`).
 - **Client → project → task → ticket** pickers load live from Moxie, with search and a Billable switch.
 - **Recent, week by week:** step back through past weeks with the arrows. The totals, the chart (focused part
   highlighted) and the entry list all follow the week you're viewing; click a day in the chart to list only that day.
   Click an entry for all its details: times, project, task, notes, billable, whether it was sent, and its Moxie ID.
-- **"Not tracking" reminders:** active during work hours with no timer? The pill turns amber after 1 minute, a
-  notification arrives after 2, and a prompt after 5. Starting from it back-dates the timer to when you began.
+- **Missing time** appears after one active minute during work hours. At five minutes, choose the suggested start, now or skip.
 - **Idle detection:** come back after time away (or sleep) and keep or discard that time.
 - **Project suggestions:** the app learns which apps (and, with Accessibility permission, which window titles) go with
   which client or project, and suggests them. The learned data stays in a local file.
 
 ## Insights
 
-<img src="docs/images/insights.png" alt="The Insights tab: tracked and focus hours, wins and time per client" width="100%">
+<img src="docs/images/workspace/insights.png" alt="Insights with shared time flagged for review" width="48%">
+<img src="docs/images/workspace/history.png" alt="Weekly history and daily entries" width="48%">
 
 A calm look back that counts what went right. Switch between **week**, **month** and **year**, and go back with the
 arrows.
@@ -102,16 +109,65 @@ arrows.
 - **Where the time went:** hours per client with the billable part shown in the bar. Click a client for its projects.
 - **When you work:** a strip of your busiest hours of the day.
 
-It's built from the entries logged from this Mac and your focus blocks; time logged elsewhere in Moxie isn't included.
+Open **Insights** directly at the top of the widget. Open **History** at the bottom for weekly entries.
+Insights counts each second of tracked and billable time once, including running timers. Project rows
+show effort on each task. Check shared billable intervals in Today before estimating fees.
+The main totals use this Mac’s timers. The separate Moxie breakdown checks invoice links when live sync is active.
+
+## Client reports and SLA maintenance
+
+<img src="docs/images/workspace/reports.png" alt="A sample one-hour care agreement with two monthly checks and a payment cycle" width="100%">
+
+1. Open **Reports** and choose **Open example PDF** to try the FWS layout with fictional data.
+2. Connect the Flying Web Solutions workspace through **Settings → Moxie account → Connect Moxie MCP**.
+   Reports work independently of the live timer switch. Choose **Add client** and check the exact ID.
+3. Enter the payment day. Open **Default projects → Only selected** to choose which projects to include in
+   future reports and scheduled deliveries. Check **Time without a project** separately if needed.
+   **All projects** includes unassigned time and future projects. Under **Project agreements**, choose
+   **Add project** to set confirmed SLA hours or fixed estimates independently of the report selection.
+4. For a one-hour maintenance agreement, set **Included hours** to 1 and leave **Updates** and
+   **General review** selected. Choose the reminder lead time and hour. Start either timer in **Tasks**
+   or **Reports**. Tick a step when completed. Completion never adds time and logged hours never mark
+   a step done. The checklist resets each cycle. Allow notifications in macOS for reminders outside the widget.
+5. To change one report, open **Projects in this report → Only selected**. Choose the projects, then
+   **Check time** or **Generate PDF**. **Restore default** brings back the agreement's selection.
+   Only included work appears in totals, charts and activity notes. Reports use closed entries for the exact
+   client across all users, including non-billable time. Open work stays separate. Review notes before sharing.
+   **Report history** lists generated files, project selections and delivery outcomes.
+
+<img src="docs/images/workspace/picker.png" alt="Selecting just the Website care project for a report" width="49%">
+<img src="docs/images/workspace/editor.png" alt="Default projects and monthly maintenance setup" width="49%">
+
+The named month is the end month. An October report with payment day 25 includes 25 September
+through 24 October, using Dublin midnight boundaries. Missing payment days clamp to the final day
+of that month. **Custom dates** includes both dates. Open periods are marked interim.
+
+**Delivery** starts in manual mode. Each client can have a monthly PDF, a draft in Apple Mail, or an
+explicitly approved automatic email to one address. Set an hour and a delay of up to 14 days after
+the payment day. Mail uses the default sending account. Try a draft first and grant macOS Automation
+permission if prompted. The app checks every five minutes and at launch, deferring checks during calls.
+Keep the app running or enable **Settings → General → Open at login**. It catches up on missed runs
+after activation. No server job runs while the Mac is asleep or the app is closed.
+
+Scheduled deliveries wait for unresolved local time and running Moxie entries in the selected projects. Automatic mail also
+waits for missing descriptions unless explicitly allowed. Resolve blocked items in **Report history**.
+After an uncertain Mail handoff, check Drafts, Outbox and Sent before manually preparing another email.
+Mail submission does not prove receipt. Reports never create invoices or change client records.
+
+The renderer, logo and fonts are bundled from the FWS time-report skill. PDF generation uses local
+Python with ReportLab and Pillow. With `uv` installed, the first run can download the pinned runtime
+and dependencies. Without it, install both libraries for Python 3.9 or later. Generated PDFs, schedules
+and completion state are private to the Mac under `~/Library/Application Support/MoxieTimer/Reports`.
+The app removes its temporary input after rendering. For a build that exercises the local PDF renderer,
+run `MOXIE_TEST_PDF=1 bash scripts/test.sh`.
 
 ## Your pet
 
-<img src="docs/images/pet.png" alt="Choose a pet and give it a voice" width="100%">
+<p align="center"><img src="docs/images/workspace/pets.png" alt="Companions, wardrobe, personality and daily quest" width="488"></p>
 
-Start with the **blob spirit** and earn more as you level up and keep streaks: cat (Level 2), dog (2-day streak),
-plant (Level 3), ghost (3-day streak), robot (Level 5), fox (Level 7), owl (5-day streak) and dragon (Level 10).
-It sits next to the pill, glows when you finish blocks and tasks, gets worried the moment you drift and stern if you
-stay there, sleeps during breaks, and talks to you in a speech bubble.
+Click the pet to meet Pip and six more companions, or choose Classic to use your existing unlocked
+pets and accessories. The optional daily quest gives 20 XP once a day for a reviewed timesheet, a
+focus block or a break. You can hide the pet and keep tracking.
 
 - **Mood, levels and a wardrobe:** XP (about 1 per focused minute, plus bonuses) unlocks a sparkle, bow, sprout,
   beanie, scarf, crown and halo. Click the pet for its mood, level and today's stats.
@@ -119,7 +175,7 @@ stay there, sleeps during breaks, and talks to you in a speech bubble.
   Dry sarcastic, Italian nonna, Quiet, or your own), or let **Surprise me** pick a different one each day. Add
   **situation rules** that change its lines when something is true: morning start, late night, Monday morning or
   Friday afternoon, task due today, 90+ minutes without a break, a rough patch of drifts, a great run, or a long time
-  away. Up to two rules apply at once, in the order you set. Settings → Pet → **Manage skills…** opens the editor,
+  away. Up to two rules apply at once, in the order you set. Settings → Companions → **Manage skills…** opens the editor,
   with example lines per moment (with `{task}`, `{app}`, `{level}`, `{streak}`) and a preview that writes sample lines.
   Skills are Markdown files in `~/Library/Application Support/MoxieTimer/Skills`, so you can edit and share them.
 - **Fresh lines every day:** with AI on, the pet rewrites 8 lines per moment for your persona and 4 for each situation
@@ -132,7 +188,13 @@ stay there, sleeps during breaks, and talks to you in a speech bubble.
 
 ### A voice of its own
 
-The pet can say its lines out loud, every line or only the important moments, and never during calls.
+<img src="docs/images/workspace/voice.png" alt="Voice frequencies, quiet hours and phrase previews" width="100%">
+
+In **Settings → Voice & phrases**, choose Text only, Quiet, Balanced, Chatty or Custom.
+Balanced allows up to three prompts per rolling hour, at least 12 minutes apart across all timers.
+Use the waveform to mute until tomorrow or for 30 minutes. Calls and breaks suppress automatic speech.
+Personal names are off by default. Preview, favourite, retire or write phrases for each moment.
+See the [phrase bank and timing rules](docs/design/moxie-timer/Voice.md).
 
 | Voice | Runs on | Good at | Memory while loaded |
 | --- | --- | --- | --- |
@@ -155,7 +217,7 @@ The pet can say its lines out loud, every line or only the important moments, an
   memory it uses, and removes a voice in one click.
 - **Call my name first:** with your name and a hot word, nudges open with "Sam, listen up!" in the line's emotion.
 
-AI for picking tasks and writing lines (Settings → AI) is tried in your order: Apple on-device (macOS 26 with Apple
+AI for picking tasks and writing lines (Settings → General) is tried in your order: Apple on-device (macOS 26 with Apple
 Intelligence), Ollama, then the Claude Code, Codex or Gemini CLIs with your existing subscriptions.
 
 ## Calls
@@ -177,7 +239,7 @@ It updates itself from GitHub Releases: a banner offers **Install & relaunch**, 
 ## Setup
 
 1. In Moxie, open **Custom API** and choose **Enable**.
-2. Copy the API key and the **workspace base URL** (e.g. `https://pod00.withmoxie.dev/api/public`) into the widget's Settings.
+2. Copy the API key and the **workspace base URL** (e.g. `https://pod00.withmoxie.dev/api/public`) into **Settings → Moxie account**.
 3. Enter the email of the Moxie user the time belongs to, or pick it from the workspace users list.
 4. Press **Test connection**.
 
@@ -211,8 +273,9 @@ credentials once with `xcrun notarytool store-credentials moxie-notary` and pass
 | Recent list / edit entry | Local log of entries sent from this Mac | The API can't list, edit or delete time entries |
 | Client logos | Initials | Not returned by `clients/list` |
 
-Pauses are left out of the logged time. An entry is saved as one block that ends when you stop, and its start is
-`end − tracked duration`.
+Each pause closes the actual interval. Resuming starts a new one. An older clock stored with only an
+elapsed duration is restored as a single interval up to its last pause or resume. Earlier pause times
+cannot be reconstructed from that saved duration.
 
 Endpoints used: `clients/list`, `projects/search`, `tasks/list`, `tasks/create`, `tasks/update`, `taskStages/list`,
 `tickets/list`, `users/list`, `timeWorked/create`.

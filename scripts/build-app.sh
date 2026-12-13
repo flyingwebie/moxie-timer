@@ -41,6 +41,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/MoxieTimer" "$APP/Contents/MacOS/MoxieTimer"
 cp Support/Info.plist "$APP/Contents/Info.plist"
 cp Support/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp -R "$BIN_DIR/MoxieTimer_MoxieTimer.bundle" "$APP/Contents/Resources/"
 
 if [[ -n "${VERSION:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$APP/Contents/Info.plist"
@@ -54,12 +55,12 @@ if [[ -n "$SIGN_IDENTITY" ]]; then
   # matters for Developer ID certificates.
   TIMESTAMP=--timestamp=none
   [[ "$SIGN_IDENTITY" == "Developer ID Application:"* ]] && TIMESTAMP=--timestamp
-  codesign --force --options runtime "$TIMESTAMP" --sign "$SIGN_IDENTITY" \
+  codesign --force --entitlements Support/ReportMail.entitlements --options runtime "$TIMESTAMP" --sign "$SIGN_IDENTITY" \
     ${SIGN_KEYCHAIN:+--keychain "$SIGN_KEYCHAIN"} "$APP"
   codesign --verify --strict --deep "$APP"
   echo "Signed with $SIGN_IDENTITY"
 else
-  codesign --force --sign - "$APP" >/dev/null
+  codesign --force --entitlements Support/ReportMail.entitlements --sign - "$APP" >/dev/null
   echo "Ad-hoc signed"
 fi
 

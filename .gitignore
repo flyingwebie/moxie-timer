@@ -3,3 +3,7 @@ build/
 .swiftpm/
 *.xcodeproj/xcuserdata/
 .DS_Store
+
+# Local client reports and private renderer input
+/tmp/pdfs/
+/output/pdf/client-reports/

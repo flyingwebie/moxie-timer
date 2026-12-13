@@ -3,6 +3,7 @@ import SwiftUI
 /// A short confetti burst. Change `trigger` to fire it; it draws nothing and ignores clicks when idle.
 struct ConfettiView: View {
     let trigger: Int
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
 
     @State private var burst: Burst?
 
@@ -21,6 +22,7 @@ struct ConfettiView: View {
         }
         .allowsHitTesting(false)
         .onChange(of: trigger) {
+            guard !reducedMotion else { return }
             let started = Date.now
             burst = Burst(started: started, pieces: (0..<90).map { _ in Piece.random() })
             Task {

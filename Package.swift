@@ -7,7 +7,7 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "MoxieTimer",
-            path: "Sources/MoxieTimer"
+            path: "Sources/MoxieTimer", resources: [.copy("Resources")]
         ),
         .testTarget(
             name: "MoxieTimerTests",
