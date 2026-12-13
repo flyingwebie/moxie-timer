@@ -6,6 +6,8 @@ struct TimerTab: View {
     @Environment(WidgetUI.self) private var ui
     @Environment(Clock.self) private var clock
 
+    @State private var showingRate = false
+    @State private var confirmingDiscard = false
     @State private var durationText = ""
     @FocusState private var durationFocused: Bool
 
@@ -29,16 +31,32 @@ struct TimerTab: View {
                     size: 44,
                     filled: timer.session == nil,
                     help: timer.session == nil ? "Start" : (timer.session!.isRunning ? "Pause" : "Resume")
-                ) { timer.toggle() }
+                ) { if let item = timer.selected, !item.session.isRunning { ui.resume(item, timer: timer) } else { timer.toggle() } }
             }
 
             if let session = timer.session {
-                adjustBox(session: session, now: now)
+                Text(timer.draft.title).font(.title2.bold())
+                TextField("Next step", text: Binding(get: { timer.draft.nextStep ?? "" }, set: { timer.draft.nextStep = $0 }))
+                    .textFieldStyle(.roundedBorder)
+                Toggle("Background task", isOn: Binding(get: { timer.draft.background == true }, set: { timer.draft.background = $0 }))
+                HStack {
+                    Button("Edit rate") { showingRate = true }.disabled(timer.draft.client == nil).buttonStyle(.link)
+                        .popover(isPresented: $showingRate) { RateEditor(draft: timer.draft).padding().frame(width: 350) }
+                    Spacer()
+                    Button("Focus options & finish task") { ui.home(.focus) }.buttonStyle(.link)
+                        .disabled(focus.block != nil && timer.selectedID != focus.block?.ownerID)
+                }
+                if let idle = session.excludedIdle, let id = timer.selectedID {
+                    Button("Restore \(DurationFormat.short(idle.reduce(0) { $0 + $1.duration })) of idle time") {
+                        timer.restoreIdle(id)
+                    }.buttonStyle(.link)
+                }
+                DisclosureGroup("Adjust time") { adjustBox(session: session, now: now) }
 
                 if focus.block == nil {
                     Button {
                         focus.startFromTimer()
-                        ui.tab = .focus
+                        ui.route = .block
                     } label: {
                         Label("Focus on this · \(focus.suggestedMinutes) min block", systemImage: "scope")
                             .frame(maxWidth: .infinity)
@@ -46,7 +64,7 @@ struct TimerTab: View {
                     .buttonStyle(ChipButtonStyle())
                     .help("Turn this timer into a focus block with a countdown and a break at the end")
                 } else if let block = focus.block, block.isWorking {
-                    Label("In a focus block — see the Focus tab", systemImage: "scope")
+                    Button("Show active focus block") { ui.route = .block }.buttonStyle(.link)
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.running)
                 }
@@ -138,14 +156,18 @@ struct TimerTab: View {
     private var footer: some View {
         if timer.session != nil {
             HStack {
-                Button(role: .destructive) { timer.discard() } label: {
+                Button(role: .destructive) { confirmingDiscard = true } label: {
                     Label("Discard", systemImage: "trash")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.danger)
                 }
                 .buttonStyle(.plain)
+                .confirmationDialog("Discard this timer and all of its time?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+                    Button("Discard timer", role: .destructive) { timer.discard(); ui.home() }
+                    Button("Cancel", role: .cancel) {}
+                }
                 Spacer()
-                Button { Task { await timer.stopAndSave() } } label: {
+                Button { Task { await timer.stopAndSave(); if timer.lastError == nil { ui.home() } } } label: {
                     HStack(spacing: 8) {
                         if timer.isSaving {
                             ProgressView().controlSize(.small).tint(.white)

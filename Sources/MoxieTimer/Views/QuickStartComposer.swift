@@ -32,6 +32,7 @@ enum DueChoice: Int, CaseIterable, Identifiable {
 /// With a ticket picked, nothing new is created: you focus on that ticket and the text becomes the note.
 struct QuickStartComposer: View {
     @Environment(TaskInbox.self) private var inbox
+    @Environment(WidgetUI.self) private var ui
     @Environment(FocusStore.self) private var focus
     @Environment(Catalog.self) private var catalog
     @Environment(TimerStore.self) private var timer
@@ -239,7 +240,8 @@ struct QuickStartComposer: View {
             let project = project
             name = ""
             self.ticket = nil
-            Task { await focus.select(ticket: ticket, client: client, note: text, project: project) }
+            if timer.session != nil { ui.compose(EntryDraft(client: client, project: project, ticket: Ref(id: ticket.id, name: ticket.title), notes: text)) }
+            else { Task { await focus.select(ticket: ticket, client: client, note: text, project: project) } }
             return
         }
         guard !text.isEmpty, saving == nil else { return }
@@ -247,6 +249,7 @@ struct QuickStartComposer: View {
         if kind == .freeform {
             let link = (client, project)
             name = ""
+            if timer.session != nil { ui.compose(EntryDraft(client: client, project: project, notes: text)); return }
             Task {
                 await focus.select(freeform: text)
                 if let client = link.0 {
@@ -264,7 +267,7 @@ struct QuickStartComposer: View {
                 name = ""
                 due = .none
                 if kind == .focus {
-                    await focus.select(task)
+                    if timer.session != nil { ui.compose(task.timerDraft) } else { await focus.select(task) }
                 } else {
                     withAnimation { added = inbox.matchesFilter(task) ? "Added to Up next" : "Added — outside this filter" }
                     fieldFocused = true

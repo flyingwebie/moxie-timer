@@ -19,13 +19,15 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.16.0</string>
+	<string>2.18.0</string>
 	<key>CFBundleVersion</key>
-	<string>27</string>
+	<string>33</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Use Mail to prepare or send client PDFs for the report deliveries you approve.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

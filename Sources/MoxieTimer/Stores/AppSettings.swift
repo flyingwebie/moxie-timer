@@ -41,7 +41,15 @@ final class AppSettings {
         didSet { defaults.set(closeOnOutsideClick, forKey: "closeOnOutsideClick") }
     }
 
-    /// Keep entries on this Mac until the end-of-day review instead of sending each one immediately.
+    /// Local estimates only. Hourly rates never change Moxie records.
+    var rates = (try? JSONDecoder().decode(RateBook.self, from: UserDefaults.standard.data(forKey: "billingRates") ?? Data())) ?? RateBook() {
+        didSet { defaults.set(try? JSONEncoder().encode(rates), forKey: "billingRates") }
+    }
+
+    var startChoice = StartChoice(rawValue: UserDefaults.standard.string(forKey: "startChoice") ?? "") ?? .ask {
+        didSet { defaults.set(startChoice.rawValue, forKey: "startChoice") }
+    }
+
     var holdForReview: Bool {
         didSet { defaults.set(holdForReview, forKey: "holdForReview") }
     }
@@ -84,6 +92,18 @@ final class AppSettings {
     }
 
     // MARK: Pet
+    var prompts = (try? JSONDecoder().decode(PromptPreferences.self, from: UserDefaults.standard.data(forKey: "promptPreferences") ?? Data())) ?? PromptPreferences() {
+        didSet { defaults.set(try? JSONEncoder().encode(prompts), forKey: "promptPreferences") }
+    }
+    var companion = UserDefaults.standard.string(forKey: "companion") ?? (UserDefaults.standard.string(forKey: "petSpecies") == nil ? "Pip" : "Classic") {
+        didSet { defaults.set(companion, forKey: "companion") }
+    }
+    var quest = DailyQuest(rawValue: UserDefaults.standard.string(forKey: "dailyQuest") ?? "") ?? .invoice {
+        didSet { defaults.set(quest.rawValue, forKey: "dailyQuest") }
+    }
+    var showQuest = UserDefaults.standard.object(forKey: "showQuest") as? Bool ?? true {
+        didSet { defaults.set(showQuest, forKey: "showQuest") }
+    }
     var petEnabled: Bool { didSet { defaults.set(petEnabled, forKey: "petEnabled") } }
     var petName: String { didSet { defaults.set(petName, forKey: "petName") } }
     /// PetSpecies raw value.
@@ -201,7 +221,7 @@ final class AppSettings {
         distractionApps = defaults.dictionary(forKey: "distractionApps") as? [String: String] ?? [:]
         distractionKeywords = defaults.stringArray(forKey: "distractionKeywords")
             ?? ["youtube", "reddit", "facebook", "instagram", "netflix", "tiktok", "twitch"]
-        checkInMinutes = defaults.object(forKey: "checkInMinutes") as? Int ?? 20
+        checkInMinutes = defaults.object(forKey: "checkInMinutes") as? Int ?? 25
         ticketDoneStatus = defaults.string(forKey: "ticketDoneStatus") ?? "Closed"
         ticketDefaultType = defaults.string(forKey: "ticketDefaultType") ?? ""
         completeInMoxie = defaults.object(forKey: "completeInMoxie") as? Bool ?? false
@@ -209,7 +229,7 @@ final class AppSettings {
         callIgnoreList = defaults.string(forKey: "callIgnoreList")
             ?? "screenpipe, krisp, whisper, dictation, siri, corespeech, voice memos, voicememos"
         petEnabled = defaults.object(forKey: "petEnabled") as? Bool ?? true
-        petName = defaults.string(forKey: "petName") ?? "Blip"
+        petName = defaults.string(forKey: "petName") ?? "Pip"
         petSpecies = defaults.string(forKey: "petSpecies") ?? "blob"
         petTone = defaults.string(forKey: "petTone") ?? "warm"
         petStyle = defaults.string(forKey: "petStyle") ?? ""

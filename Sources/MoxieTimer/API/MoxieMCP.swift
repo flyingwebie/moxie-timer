@@ -123,16 +123,18 @@ final class MoxieMCP {
     // MARK: Tools
 
     /// Calls a tool and returns its structured result. Tool-level failures throw with Moxie's message.
-    func callTool(_ name: String, _ arguments: [String: Any] = [:]) async throws -> [String: Any] {
+    func callTool(_ name: String, _ arguments: [String: Any] = [:], intent: String? = nil) async throws -> [String: Any] {
         if sessionId == nil { try await initialize() }
         let result: [String: Any]
+        var params: [String: Any] = ["name": name, "arguments": arguments]
+        if let intent { params["_meta"] = ["_intent": intent] }
         do {
-            result = try await rpc("tools/call", ["name": name, "arguments": arguments])
+            result = try await rpc("tools/call", params)
         } catch MCPError.http(404, _) {
             // The server forgot our session: start a new one and retry once.
             sessionId = nil
             try await initialize()
-            result = try await rpc("tools/call", ["name": name, "arguments": arguments])
+            result = try await rpc("tools/call", params)
         }
         let text = (result["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined(separator: "\n") ?? ""
         if result["isError"] as? Bool == true {

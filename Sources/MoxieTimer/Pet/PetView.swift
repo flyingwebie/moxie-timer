@@ -3,17 +3,18 @@ import SwiftUI
 /// The animated blob, driven by the pet's live state.
 struct PetView: View {
     @Environment(PetStore.self) private var pet
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     var size: CGFloat = 38
     var expression: PetStore.Expression?
     var species: PetSpecies?
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reducedMotion)) { context in
             PetBlob(
                 expression: expression ?? pet.expression,
                 mood: pet.mood,
                 accessory: pet.accessory,
-                time: context.date.timeIntervalSinceReferenceDate,
+                time: reducedMotion ? 0 : context.date.timeIntervalSinceReferenceDate,
                 species: species ?? pet.species,
                 level: pet.level
             )

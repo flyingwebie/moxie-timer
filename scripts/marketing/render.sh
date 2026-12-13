@@ -15,6 +15,7 @@ trap 'defaults delete "$BIN" >/dev/null 2>&1 || true; rm -f "$HOME/Library/Prefe
 mkdir -p "$WORK/src" "$WORK/home" "$SHOTS"
 find "$ROOT/Sources/MoxieTimer" -name '*.swift' ! -name MoxieTimerApp.swift ! -name Keychain.swift -exec cp {} "$WORK/src/" \;
 cp "$HERE/Harness.swift" "$WORK/src/"
+cp -R "$ROOT/Sources/MoxieTimer/Resources" "$WORK/"
 cat > "$WORK/src/KeychainStub.swift" <<'SWIFT'
 enum Keychain {
     static func get(_ account: String) -> String? { account == "apiKey" ? "demo-key" : nil }

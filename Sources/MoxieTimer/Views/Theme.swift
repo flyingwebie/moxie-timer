@@ -1,12 +1,16 @@
 import SwiftUI
 
 enum Theme {
-    static let navy = Color(red: 0.157, green: 0.192, blue: 0.369)
-    static let ink = Color(red: 0.10, green: 0.11, blue: 0.16)
-    static let cream = Color(red: 0.969, green: 0.961, blue: 0.945)
-    static let pill = Color(red: 0.925, green: 0.929, blue: 0.945)
+    static let navy = Color(red: 0.361, green: 0.282, blue: 0.851)
+    static let ink = Color(red: 0.125, green: 0.125, blue: 0.22)
+    static let cream = Color(red: 0.963, green: 0.963, blue: 0.99)
+    static let pill = Color(red: 0.926, green: 0.927, blue: 0.963)
+    static let lavender = Color(red: 0.928, green: 0.918, blue: 1)
+    static let mint = Color(red: 0.04, green: 0.45, blue: 0.34)
+    static let night = Color(red: 0.149, green: 0.149, blue: 0.247)
+    static let coral = Color(red: 0.957, green: 0.506, blue: 0.357)
     static let border = Color.black.opacity(0.09)
-    static let muted = Color.black.opacity(0.45)
+    static let muted = Color(red: 0.34, green: 0.34, blue: 0.45)
     static let faint = Color.black.opacity(0.30)
     static let danger = Color(red: 0.74, green: 0.25, blue: 0.20)
     static let running = Color(red: 0.20, green: 0.68, blue: 0.42)

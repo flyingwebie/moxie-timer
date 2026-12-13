@@ -18,7 +18,8 @@ class MoxieTestCase: XCTestCase {
     /// behind in the (temporary, but still real) defaults domain.
     static let defaultsKeysUnderTest = [
         "timerState", "focusState", "focusWarmup",
-        "mcpLiveTimer", "mcpRemoteActive",
+        "mcpLiveTimer", "mcpRemoteActive", "mirrorIdentity", "promptPreferences", "ignoredGaps",
+        "startChoice", "billingRates", "showQuest", "dailyQuest", "companion", "petState",
         "inboxOnlyMine", "inboxIncludeTickets", "inboxFilterClient", "inboxFilterProject",
         "holdForReview", "userEmail", "apiBaseURL",
     ]

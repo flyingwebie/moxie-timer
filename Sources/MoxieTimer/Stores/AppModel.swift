@@ -20,7 +20,7 @@ final class Clock {
 @MainActor @Observable
 final class WidgetUI {
     enum Tab { case focus, timer, recent, insights, pet }
-    enum Route { case settings, addEntry, tasks, capture, review }
+    enum Route { case reports, settings, addEntry, tasks, capture, review, details, addTask, classicPet, block }
 
     /// How the entry editor should open: blank, prefilled with a time range (filling a gap), or editing a held entry.
     struct EditorSeed {
@@ -31,7 +31,32 @@ final class WidgetUI {
     }
 
     private(set) var expanded = false
-    var tab: Tab = .focus
+    var tab: Tab = .timer
+    var newDraft = EntryDraft()
+    var startAt: Date?
+    var resumeID: UUID?
+    var settingsPage = "General"
+    var reviewDate = Date.now
+
+    func compose(_ draft: EntryDraft = EntryDraft(), since: Date? = nil, resume: UUID? = nil) {
+        newDraft = draft
+        startAt = since
+        resumeID = resume
+        expand(route: .capture)
+    }
+
+    func home(_ tab: Tab = .timer) {
+        self.tab = tab
+        expand()
+    }
+
+    func resume(_ item: WorkClock, timer: TimerStore) {
+        if !timer.running.isEmpty && timer.startChoice == .ask {
+            compose(item.draft, resume: item.id)
+        } else {
+            timer.begin(item.draft, choice: timer.startChoice, resume: item.id)
+        }
+    }
     var route: Route?
     var editorSeed: EditorSeed?
     /// Set by the panel controller; shows/hides the floating widget.
@@ -77,6 +102,7 @@ final class AppModel {
     let pet: PetStore
     let calls: CallDetector
     let live = MoxieLiveTimer()
+    let reports: ReportStore
     let callFollowUp: CallFollowUp
 
     private init() {
@@ -97,11 +123,25 @@ final class AppModel {
         callFollowUp = CallFollowUp(timer: timer, ui: ui)
         timer.live = live
         live.timer = timer
+        let live = live, history = history, timer = timer
+        reports = ReportStore(source: live.mcp, connected: { live.isConnected }, localPending: { plan, cycle in
+            (history.pending + timer.openEntries(at: .now)).filter {
+                $0.draft.client?.id == plan.id && plan.includes($0.draft.project?.id) &&
+                    $0.start < cycle.end && cycle.start < $0.end
+            }.count
+        })
         let calls = calls
         focus.isInCall = { calls.inCall }
         activity.isInCall = { calls.inCall }
         idle.isInCall = { calls.inCall }
         pet.isInCall = { calls.inCall }
+        let settings = settings
+        focus.canPlayCue = { !calls.inCall && settings.petVoiceEngine == "off" && !settings.prompts.silent(at: .now) }
+        voice.inCall = { calls.inCall }
+        let focus = focus
+        voice.onBreak = { focus.block?.phase == .onBreak }
+        let pet = pet
+        activity.onMoment = { moment, facts in pet.prompt(moment, facts: facts) }
         let inbox = inbox
         pet.taskDue = { id in inbox.tasks.first { $0.id == id }?.due }
     }

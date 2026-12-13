@@ -55,7 +55,7 @@ struct FocusSettingsSection: View {
                 }
                 .frame(width: 120)
             }
-            Text("Capture a task from anywhere with \(HotKey.captureDescription).")
+            Text("Start a timer from anywhere with \(HotKey.captureDescription).")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.muted)
         }
@@ -151,7 +151,6 @@ struct ReviewSettingsSection: View {
             }
 
             toggle("Remind me when I work without a timer", $settings.trackingReminders)
-                .onChange(of: settings.trackingReminders) { _, on in if on { Notifier.shared.requestAuthorization() } }
 
             HStack {
                 Text("Work hours").font(.system(size: 12))
@@ -288,7 +287,7 @@ struct DistractionSettingsSection: View {
                 Spacer()
                 Picker("Check-in", selection: $settings.checkInMinutes) {
                     Text("Off").tag(0)
-                    ForEach([10, 15, 20, 30, 45, 60], id: \.self) { Text("\($0) min").tag($0) }
+                    ForEach([10, 15, 20, 25, 30, 45, 60], id: \.self) { Text("\($0) min").tag($0) }
                 }
                 .labelsHidden()
                 .frame(width: 90)

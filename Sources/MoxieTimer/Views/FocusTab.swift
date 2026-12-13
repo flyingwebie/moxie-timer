@@ -42,7 +42,7 @@ struct FocusTab: View {
             }
         }
         .padding(16)
-        .task { await inbox.refreshIfStale(mcp: live.isActive ? live.mcp : nil) }
+        .task { if settings.isConfigured { await inbox.refreshIfStale(mcp: live.isActive ? live.mcp : nil) } }
         .onChange(of: focus.target) { isSwitching = false }
         .sheet(item: $focusBindable.pendingTicketNote) { draft in
             TicketNoteSheet(draft: draft)
@@ -57,9 +57,7 @@ struct FocusTab: View {
                 VStack(alignment: .leading, spacing: 3) {
                     CapsLabel("Switch to")
                     if timer.session != nil {
-                        Text(timer.canSaveCurrent
-                             ? "The running time is saved on “\(focus.target?.name ?? "current work")” first."
-                             : "The running time has no client yet — it moves to Review first.")
+                        Text("Choose whether the current timer pauses or keeps running.")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -133,7 +131,7 @@ struct FocusTab: View {
                     systemName: session.isRunning ? "pause.fill" : "play.fill",
                     size: 40,
                     help: session.isRunning ? "Pause" : "Resume"
-                ) { timer.toggle() }
+                ) { if let item = timer.selected, !item.session.isRunning { ui.resume(item, timer: timer) } else { timer.toggle() } }
             }
 
             if draft.client == nil {
@@ -170,7 +168,7 @@ struct FocusTab: View {
             .help("Save the time and keep this as Up next")
 
             HStack(spacing: 8) {
-                Button { ui.tab = .timer } label: {
+                Button { ui.route = .details } label: {
                     Label("Edit in Timer", systemImage: "slider.horizontal.3").lineLimit(1).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(ChipButtonStyle())
@@ -266,7 +264,7 @@ struct FocusTab: View {
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(rows) { task in
-                        TaskRow(task: task, isNew: inbox.justAdded.contains(task.id)) { Task { await focus.select(task); isSwitching = false } }
+                        TaskRow(task: task, isNew: inbox.justAdded.contains(task.id)) { Task { if timer.session != nil { ui.compose(task.timerDraft) } else { await focus.select(task) }; isSwitching = false } }
                     }
                 }
                 Button { ui.route = .tasks } label: {
@@ -306,6 +304,7 @@ struct FocusTab: View {
                 reason += " (AI unavailable, used rules.)"
             }
         }
+        if timer.session != nil { ui.compose(chosen.timerDraft); return }
         await focus.select(chosen)
         focus.pickReason = reason
     }
@@ -364,7 +363,7 @@ struct FocusTab: View {
                     FieldBox {
                         TextField("The 2-minute first action…", text: Binding(
                             get: { focus.target?.firstStep ?? "" },
-                            set: { focus.target?.firstStep = $0 }
+                            set: { focus.target?.firstStep = $0; timer.draft.nextStep = $0 }
                         ))
                         .textFieldStyle(.plain)
                     }
@@ -475,7 +474,9 @@ struct FocusTab: View {
         do {
             let description = target.taskId.flatMap { id in inbox.tasks.first { $0.id == id }?.description } ?? ""
             let step = try await ai.firstStep(task: target.name, context: "\(target.context)\n\(description.prefix(600))")
+            guard focus.target?.name == target.name else { return }
             focus.target?.firstStep = step
+            timer.draft.nextStep = step
         } catch {
             focus.lastError = error.localizedDescription
         }
@@ -578,7 +579,7 @@ struct FocusTab: View {
                     block.pausedAt == nil ? focus.pauseBlock() : focus.resumeBlock()
                 }
                 .buttonStyle(ChipButtonStyle())
-                Button("Stop block") { focus.stopBlock() }
+                Button("Stop block") { focus.stopBlock(leaveRunning: true) }
                     .buttonStyle(ChipButtonStyle())
                     .help("Stop focusing; the time stays in the Timer tab")
                 Spacer()

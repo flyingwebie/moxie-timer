@@ -49,7 +49,7 @@ struct RecentTab: View {
         }
         return byDay.keys.sorted(by: >).map { day in
             let rows = byDay[day]!.sorted { $0.entry.start > $1.entry.start }
-            return DisplayDay(day: day, rows: rows, total: rows.reduce(0) { $0 + $1.entry.duration })
+            return DisplayDay(day: day, rows: rows, total: Billing.tracked(rows.map(\.entry)))
         }
     }
 
@@ -131,16 +131,16 @@ struct RecentTab: View {
                             Section {
                                 ForEach(group.rows) { row in
                                     let entry = row.entry
-                                    EntryRow(entry: entry, canStart: timer.session == nil, fromMoxie: row.fromMoxie,
-                                             canEditRemote: live.isActive && entry.moxieId != nil,
+                                    EntryRow(entry: entry, canStart: true, fromMoxie: row.fromMoxie,
+                                             canEditRemote: live.isActive && entry.moxieId != nil && entry.moxieId.flatMap { MoxieEntriesCache.shared.entry(moxieId: $0)?.isInvoiced } != true,
                                              isOpen: openEntry == entry.id, onToggle: {
                                         withAnimation(.easeOut(duration: 0.15)) { openEntry = openEntry == entry.id ? nil : entry.id }
-                                    }, onReview: { ui.route = .review }) {
-                                        timer.startAgain(from: entry)
-                                        ui.tab = .timer
+                                    }, onReview: { ui.reviewDate = entry.start; ui.route = .review }) {
+                                        ui.compose(entry.draft.reusable)
                                     } onRemove: {
                                         history.remove(entry)
                                     } onEdit: {
+                                        if entry.needsVerification == true { ui.reviewDate = entry.start; ui.route = .review; return }
                                         ui.editorSeed = .init(editId: entry.id)
                                         ui.route = .addEntry
                                     } onDeleteInMoxie: {
@@ -162,7 +162,7 @@ struct RecentTab: View {
                         }
                     }
                 }
-                .frame(height: 300)
+                .frame(height: min(245, max(110, (NSScreen.main?.visibleFrame.height ?? 800) - 528)))
             }
 
             if let remoteActionError {

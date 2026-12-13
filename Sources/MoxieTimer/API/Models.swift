@@ -227,6 +227,14 @@ struct EntryDraft: Codable, Hashable {
     /// Optional so drafts saved by older versions still decode; `nil` means billable.
     var billable: Bool? = true
 
+    var nextStep: String?
+    var background: Bool?
+
+    var title: String {
+        let note = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        return task?.name ?? ticket?.name ?? (note.isEmpty ? (project?.name ?? client?.name ?? "Untitled") : note)
+    }
+
     var isBillable: Bool {
         get { billable ?? true }
         set { billable = newValue }
@@ -275,6 +283,10 @@ struct LoggedEntry: Codable, Identifiable, Hashable {
     /// Why the last attempt to send this entry failed.
     var sendError: String?
 
+    var excludedIdle: [DateInterval]?
+    var needsVerification: Bool?
+    var allocation: AllocationSource?
+    var localOnly: Bool?
     var isPending: Bool { pending == true }
     /// Ready to send: a client is enough; project, task and ticket are optional.
     var hasCategory: Bool { draft.client != nil }
@@ -283,42 +295,98 @@ struct LoggedEntry: Codable, Identifiable, Hashable {
     var isBillable: Bool { moxieBillable ?? draft.isBillable }
 }
 
-/// A running or paused timer. Elapsed time excludes pauses; the reported start time is
-/// derived as `end - elapsed`, so editing the duration moves the start ("start follows along").
+/// One timer owns its real work intervals. Older installs only stored a duration,
+/// so reconstruct that single interval once, anchored at the last pause or resume.
 struct TimerSession: Codable, Equatable {
     var accumulated: TimeInterval = 0
     var runningSince: Date?
     var pausedAt: Date?
+    private(set) var closed: [DateInterval]?
+    private(set) var excludedIdle: [DateInterval]?
 
     var isRunning: Bool { runningSince != nil }
-
-    func end(at now: Date) -> Date {
-        runningSince != nil ? now : (pausedAt ?? now)
-    }
-
+    func end(at now: Date) -> Date { isRunning ? now : (pausedAt ?? now) }
     func elapsed(at now: Date) -> TimeInterval {
-        accumulated + (runningSince.map { now.timeIntervalSince($0) } ?? 0)
+        accumulated + max(0, runningSince.map { now.timeIntervalSince($0) } ?? 0)
+    }
+    func start(at now: Date) -> Date { intervals(at: now).first?.start ?? end(at: now) }
+
+    private func saved(at now: Date) -> [DateInterval] {
+        if let closed { return closed }
+        let edge = runningSince ?? pausedAt ?? now
+        return accumulated > 0 ? [DateInterval(start: edge.addingTimeInterval(-accumulated), end: edge)] : []
     }
 
-    func start(at now: Date) -> Date {
-        end(at: now).addingTimeInterval(-elapsed(at: now))
+    func intervals(at now: Date) -> [DateInterval] {
+        var spans = saved(at: now)
+        if let runningSince, now > runningSince { spans.append(DateInterval(start: runningSince, end: now)) }
+        return Billing.union(spans)
     }
 
     mutating func pause(at now: Date) {
-        guard let runningSince else { return }
-        accumulated += now.timeIntervalSince(runningSince)
-        self.runningSince = nil
+        guard isRunning else { return }
+        closed = intervals(at: now)
+        accumulated = closed!.reduce(0) { $0 + $1.duration }
+        runningSince = nil
         pausedAt = now
     }
 
     mutating func resume(at now: Date) {
-        guard runningSince == nil else { return }
+        guard !isRunning else { return }
+        closed = saved(at: now)
         runningSince = now
         pausedAt = nil
     }
 
-    mutating func setElapsed(_ value: TimeInterval, at now: Date) {
-        accumulated = max(0, value)
+    private mutating func replace(_ spans: [DateInterval], at now: Date) {
+        closed = spans
+        accumulated = spans.reduce(0) { $0 + $1.duration }
         if isRunning { runningSince = now }
+        else { pausedAt = spans.last?.end ?? pausedAt }
+    }
+
+    mutating func removeIdle(_ interval: DateInterval, at now: Date) {
+        let removed = intervals(at: now).compactMap { $0.intersection(with: interval) }.filter { $0.duration > 0 }
+        guard !removed.isEmpty else { return }
+        excludedIdle = Billing.union((excludedIdle ?? []) + removed)
+        exclude(interval, at: now)
+    }
+
+    mutating func restoreIdle(at now: Date) {
+        guard let excludedIdle else { return }
+        replace(Billing.union(intervals(at: now) + excludedIdle), at: now)
+        self.excludedIdle = nil
+    }
+
+    mutating func exclude(_ interval: DateInterval, at now: Date) {
+        replace(intervals(at: now).flatMap { Billing.subtract(interval, from: $0) }, at: now)
+    }
+
+    mutating func setStart(_ start: Date, at now: Date) {
+        var spans = intervals(at: now)
+        let end = end(at: now)
+        if let first = spans.first, start <= first.start {
+            spans[0] = DateInterval(start: start, end: first.end)
+        } else if spans.isEmpty, start < end {
+            spans = [DateInterval(start: start, end: end)]
+        } else {
+            spans = spans.filter { $0.end > start }
+            if let first = spans.first, first.start < start { spans[0] = DateInterval(start: start, end: first.end) }
+        }
+        replace(spans, at: now)
+    }
+
+    mutating func setElapsed(_ value: TimeInterval, at now: Date) {
+        var spans = intervals(at: now)
+        var trim = elapsed(at: now) - max(0, value)
+        if trim <= 0 {
+            setStart(start(at: now).addingTimeInterval(trim), at: now)
+            return
+        }
+        while let first = spans.first, trim >= first.duration {
+            trim -= spans.removeFirst().duration
+        }
+        if let first = spans.first { spans[0] = DateInterval(start: first.start.addingTimeInterval(trim), end: first.end) }
+        replace(spans, at: now)
     }
 }

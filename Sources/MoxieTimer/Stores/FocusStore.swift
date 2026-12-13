@@ -37,6 +37,7 @@ struct FocusBlock: Codable, Equatable {
     var startedAt: Date
     var phaseEndsAt: Date
     var breakLength: TimeInterval
+    var ownerID: UUID?
     var snoozed = false
     var pausedAt: Date?
 
@@ -103,7 +104,7 @@ final class FocusStore {
 
     func celebrate() {
         celebrations += 1
-        NSSound(named: "Hero")?.play()
+        if canPlayCue() { NSSound(named: "Hero")?.play() }
     }
 
     @ObservationIgnored var onPhaseChange: (() -> Void)?
@@ -124,6 +125,7 @@ final class FocusStore {
             target = state.target
             block = state.block
             suggestedMinutes = state.suggestedMinutes
+            if block?.ownerID == nil { block?.ownerID = timer.selectedID }
         } else {
             suggestedMinutes = 25
         }
@@ -141,7 +143,24 @@ final class FocusStore {
     /// While the timer runs, Focus shows exactly what it tracks. The timer can change from many places
     /// (Timer tab fields, Recent's "start again", a timer picked up from Moxie or an AI assistant);
     /// without this the Focus tab, the pet and the nudges talked about a different task.
+    private var lastFollowed: UUID?
+
     private func followTimer() {
+        if var active = block, let ownerID = active.ownerID {
+            if let owner = timer.clock(ownerID) {
+                if active.isWorking, owner.session.isRunning != (active.pausedAt == nil) {
+                    if let paused = active.pausedAt {
+                        active.shift(by: Date.now.timeIntervalSince(paused))
+                        active.pausedAt = nil
+                    } else { active.pausedAt = .now }
+                    block = active
+                }
+                if ownerID != timer.selectedID { return }
+            } else {
+                recordUnfinished(active)
+                block = nil
+            }
+        }
         guard timer.session != nil else { return }
         let draft = timer.draft
         let notes = draft.notes.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -165,6 +184,9 @@ final class FocusStore {
                                projectTypeId: source?.projectTypeId, due: source?.dueDate)
             pickReason = nil
         }
+        if let step = draft.nextStep { next.firstStep = step }
+        else if lastFollowed != nil && lastFollowed != timer.selectedID { next.firstStep = "" }
+        lastFollowed = timer.selectedID
         next.name = name
         next.clientName = draft.client?.name
         next.projectName = draft.project?.name
@@ -172,6 +194,7 @@ final class FocusStore {
     }
 
     /// Set by the app: true while on a call. The break screen never covers a call; a due break waits until it ends.
+    @ObservationIgnored var canPlayCue: () -> Bool = { false }
     @ObservationIgnored var isInCall: () -> Bool = { false }
 
     var needsOverlay: Bool {
@@ -245,6 +268,7 @@ final class FocusStore {
 
     private func saveRunningTimeBeforeSwitching() async -> Bool {
         guard let session = timer.session else { return true }
+        guard timer.clocks.count == 1 else { lastError = "Choose a timer in Tasks to switch while keeping your clocks."; return false }
         guard timer.canSaveCurrent else {
             let elapsed = session.elapsed(at: .now)
             if session.isRunning, elapsed < Self.carryOverLimit {
@@ -294,6 +318,7 @@ final class FocusStore {
     }
 
     func startBlock(minutes: Int, warmup: Bool? = nil) {
+        if let id = block?.ownerID { timer.select(id) }
         let length = TimeInterval(max(minutes, 5) * 60)
         let now = Date.now
         let useWarmup = (warmup ?? warmupEnabled) && length > Self.warmupLength
@@ -303,7 +328,7 @@ final class FocusStore {
             length: length,
             startedAt: now,
             phaseEndsAt: now.addingTimeInterval(useWarmup ? Self.warmupLength : length),
-            breakLength: Self.breakLength(for: length)
+            breakLength: Self.breakLength(for: length), ownerID: timer.selectedID
         )
         banner = nil
     }
@@ -312,7 +337,7 @@ final class FocusStore {
         guard var current = block, current.pausedAt == nil, current.isWorking else { return }
         current.pausedAt = .now
         block = current
-        timer.pause()
+        if let id = current.ownerID { timer.setRunning(false, id: id) }
     }
 
     func resumeBlock() {
@@ -320,7 +345,7 @@ final class FocusStore {
         current.shift(by: Date.now.timeIntervalSince(pausedAt))
         current.pausedAt = nil
         block = current
-        timer.resume()
+        if let id = current.ownerID { timer.setRunning(true, id: id) }
     }
 
     /// Stops the block without finishing the task. The tracked time stays in the Timer tab.
@@ -333,7 +358,7 @@ final class FocusStore {
         if extra > 0 { stats.record { $0.focusSeconds += extra } }
     }
 
-    func stopBlock() {
+    func stopBlock(leaveRunning: Bool = false) {
         guard let current = block else { return }
         recordUnfinished(current)
         let worked = (current.pausedAt ?? .now).timeIntervalSince(current.startedAt)
@@ -341,11 +366,13 @@ final class FocusStore {
             adapt(completed: false, length: current.length)
         }
         block = nil
-        timer.pause()
+        followTimer()
+        if !leaveRunning, let id = current.ownerID { timer.setRunning(false, id: id) }
     }
 
     /// Saves the running time but keeps the task as "Up next" to continue later.
     func saveForLater() async {
+        if let id = block?.ownerID { timer.select(id) }
         guard !isFinishing else { return }
         isFinishing = true
         defer { isFinishing = false }
@@ -364,6 +391,7 @@ final class FocusStore {
     /// Finishes the work: saves the time, clears it from "Up next" and counts it as done.
     /// With `closeInMoxie` the task is also completed (or the ticket closed) in Moxie; otherwise Moxie is untouched.
     func finish(closeInMoxie: Bool) async {
+        if let id = block?.ownerID { timer.select(id) }
         let markComplete = closeInMoxie
         guard !isFinishing else { return }
         isFinishing = true
@@ -404,6 +432,7 @@ final class FocusStore {
         }
         stats.record { $0.tasksDone += 1 }
         target = nil
+        followTimer()
         banner = message
         celebrate()
     }
@@ -455,7 +484,7 @@ final class FocusStore {
 
     func startBreak() {
         guard var current = block else { return }
-        timer.pause()
+        if let id = current.ownerID { timer.setRunning(false, id: id) }
         current.phase = .onBreak
         current.phaseEndsAt = Date.now.addingTimeInterval(current.breakLength)
         current.pausedAt = nil
@@ -506,7 +535,7 @@ final class FocusStore {
     private func tick() {
         guard var current = block else { return }
         // The timer was stopped or discarded elsewhere (Timer tab, menu bar): the block ends with it.
-        if current.isWorking, timer.session == nil {
+        if current.isWorking, timer.clock(current.ownerID) == nil {
             block = nil
             return
         }
@@ -517,7 +546,7 @@ final class FocusStore {
             current.phase = .focus
             current.phaseEndsAt = current.startedAt.addingTimeInterval(current.length)
             banner = "Warm-up done — you're in. Keep going."
-            NSSound(named: "Tink")?.play()
+            if canPlayCue() { NSSound(named: "Tink")?.play() }
         case .focus:
             if !current.snoozed {
                 adapt(completed: true, length: current.length)
@@ -529,11 +558,11 @@ final class FocusStore {
             }
             current.phase = .breakDue
             current.phaseEndsAt = .distantFuture
-            NSSound(named: "Glass")?.play()
+            if canPlayCue() { NSSound(named: "Glass")?.play() }
         case .onBreak:
             current.phase = .breakOver
             current.phaseEndsAt = .distantFuture
-            NSSound(named: "Glass")?.play()
+            if canPlayCue() { NSSound(named: "Glass")?.play() }
         case .breakDue, .breakOver:
             return
         }

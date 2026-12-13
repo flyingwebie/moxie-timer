@@ -26,6 +26,7 @@ final class MoxieEntriesCache {
 
     private init() {}
 
+    func hasFetched(_ interval: DateInterval) -> Bool { cache[interval] != nil }
     func isLoading(_ interval: DateInterval) -> Bool { inFlight.contains(interval) }
 
     /// Refetches for `interval` through Moxie's MCP if that interval's cache is stale (or missing). Does
@@ -50,6 +51,8 @@ final class MoxieEntriesCache {
     }
 
     /// The raw entries cached for `interval`, or empty if nothing's been fetched for it yet.
+    func invalidate() { cache.removeAll() }
+
     func entries(for interval: DateInterval) -> [MoxieRemoteEntry] { cache[interval]?.entries ?? [] }
 
     /// Looks up one entry by Moxie id across every cached interval (the editor doesn't know which one
@@ -79,7 +82,16 @@ final class MoxieEntriesCache {
 enum MoxieEntryEditing {
     static func edit(_ entry: LoggedEntry, start: Date, end: Date, draft: EntryDraft, history: HistoryStore) async throws {
         guard let moxieId = entry.moxieId else { return }
+        guard MoxieEntriesCache.shared.entry(moxieId: moxieId)?.isInvoiced != true else { throw LogError.changed }
+        guard end > start, end <= .now else { throw LogError.invalidRange }
+        var candidate = entry
+        candidate.draft = draft
+        candidate.start = start
+        candidate.end = end
+        candidate.moxieBillable = draft.isBillable
+        if AppModel.shared.timer.overlaps(candidate) { throw LogError.conflict }
         let updated = try await AppModel.shared.live.mcp.editEntry(id: moxieId, start: start, end: end, draft: draft, billable: draft.isBillable)
+        MoxieEntriesCache.shared.invalidate()
         var saved = entry
         saved.start = start
         saved.end = end
@@ -97,7 +109,9 @@ enum MoxieEntryEditing {
     /// Permanent in Moxie; callers must confirm with the user first.
     static func delete(_ entry: LoggedEntry, history: HistoryStore) async throws {
         guard let moxieId = entry.moxieId else { return }
+        guard MoxieEntriesCache.shared.entry(moxieId: moxieId)?.isInvoiced != true else { throw LogError.changed }
         try await AppModel.shared.live.mcp.deleteEntry(id: moxieId)
+        MoxieEntriesCache.shared.invalidate()
         if history.entries.contains(where: { $0.id == entry.id }) { history.remove(entry) }
     }
 }

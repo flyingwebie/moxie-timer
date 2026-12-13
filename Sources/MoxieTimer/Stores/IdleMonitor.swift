@@ -6,6 +6,7 @@ import Observation
 @MainActor @Observable
 final class IdleMonitor {
     struct Away: Equatable {
+        var affected = Set<UUID>()
         let start: Date
         let end: Date
         var duration: TimeInterval { end.timeIntervalSince(start) }
@@ -65,7 +66,7 @@ final class IdleMonitor {
         let sinceCall = lastCallSeen.map { Date.now.timeIntervalSince($0) } ?? .infinity
         let idle = min(secondsIdle, sinceCall)
         if awaySince == nil {
-            if timer.session?.isRunning == true, idle >= TimeInterval(thresholdMinutes * 60) {
+            if !timer.running.isEmpty, idle >= TimeInterval(thresholdMinutes * 60) {
                 markAway(since: Date.now.addingTimeInterval(-idle))
             }
         } else if idle < 5 {
@@ -74,18 +75,18 @@ final class IdleMonitor {
     }
 
     private func markAway(since start: Date) {
-        guard timer.session?.isRunning == true, awaySince == nil else { return }
+        guard !timer.running.isEmpty, awaySince == nil else { return }
         awaySince = start
     }
 
     private func cameBack() {
         guard let start = awaySince else { return }
         awaySince = nil
-        let away = Away(start: start, end: .now)
+        let away = Away(affected: Set(timer.running.map(\.id)), start: start, end: .now)
         // Ignore short blips (e.g. a quick sleep/wake).
         guard away.duration >= 60, timer.session != nil else { return }
         pending = away
-        NSSound(named: "Pop")?.play()
+
         onReturn?()
     }
 
@@ -95,11 +96,18 @@ final class IdleMonitor {
 
     func discard(andPause: Bool) {
         guard let away = pending else { return }
+        resolve(excluding: away.affected)
+        if andPause { timer.pauseAll() }
+    }
+
+    func resolve(excluding ids: Set<UUID>) {
+        guard let away = pending else { return }
         pending = nil
-        timer.adjust(by: -away.duration)
-        focus.discardIdle(away.duration)
-        if andPause {
-            if focus.block?.isWorking == true { focus.pauseBlock() } else { timer.pause() }
+        let interval = DateInterval(start: away.start, end: away.end)
+        let affected = ids.intersection(away.affected)
+        if let block = focus.block, let id = block.ownerID, affected.contains(id) {
+            focus.discardIdle(max(0, away.end.timeIntervalSince(max(block.startedAt, away.start))))
         }
+        timer.correctIdle(interval, ids: affected)
     }
 }

@@ -5,7 +5,7 @@ import UserNotifications
 
 /// Watches what you're doing (frontmost app, idle time) to:
 /// - learn and suggest client/projects from apps and window titles,
-/// - nudge when you work without a timer: amber pill → notification (2 min) → centred prompt (5 min),
+/// - nudge when you work without a timer: visual reminder at one minute, one question after five minutes,
 /// - prompt the end-of-day review.
 @MainActor @Observable
 final class ActivityWatcher {
@@ -31,6 +31,7 @@ final class ActivityWatcher {
     /// When the current stretch of untracked work began.
     private(set) var untrackedSince: Date?
 
+    @ObservationIgnored var onMoment: ((Moment, PhraseFacts) -> Void)?
     @ObservationIgnored var onNotify: (() -> Void)?
     @ObservationIgnored var onPrompt: (() -> Void)?
     @ObservationIgnored var onDismissPrompt: (() -> Void)?
@@ -47,7 +48,7 @@ final class ActivityWatcher {
     @ObservationIgnored private var poller: Timer?
     @ObservationIgnored private var snoozedUntil: Date?
     @ObservationIgnored private var lastWorkApp: NSRunningApplication?
-    @ObservationIgnored private var allowedUntil: [String: Date] = [:]
+    @ObservationIgnored private var allowedLabel: String?
     @ObservationIgnored private var lastCheckIn: Date?
     @ObservationIgnored private var checkInShownAt: Date?
 
@@ -70,30 +71,53 @@ final class ActivityWatcher {
         CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
     }
 
+    private var deferReviewSilently = false
+
+    func silence() {
+        reset()
+        resetDrift()
+        lastCheckIn = .now
+        checkInDue = false
+    }
+
     func poll() {
         let now = Date.now
         let idle = secondsIdle
-        let tracking = timer.session?.isRunning == true
+        let work = timer.running.first { $0.id == focus.block?.ownerID } ?? timer.working
+        let tracking = work != nil
+        if isInCall(), Calendar.current.component(.hour, from: now) * 60 + Calendar.current.component(.minute, from: now) >= settings.reviewMinutes {
+            deferReviewSilently = true
+        }
+        if isInCall() || idle >= 120 || !settings.prompts.enabled || focus.block?.phase == .onBreak {
+            silence()
+            return
+        }
 
         if let current = AppContext.current(includeTitle: settings.useWindowTitles) {
             context = current
         }
-        let distraction = context.flatMap(distractionLabel)
+        suggestion = context.flatMap { learner.suggest(for: $0) }
+        var distraction = context.flatMap(distractionLabel)
+        if let suggested = suggestion?.choice.project, let project = work?.draft.project, suggested.id != project.id {
+            distraction = suggested.name
+        }
+        if driftLabel != distraction { resetDrift() }
+        if allowedLabel != distraction { allowedLabel = nil }
         if tracking, idle < 60, distraction == nil, let context,
-           let client = timer.draft.client, let project = timer.draft.project {
+           let client = work?.draft.client, let project = work?.draft.project {
             learner.learn(context, ProjectChoice(client: client, project: project))
         }
-        suggestion = context.flatMap { learner.suggest(for: $0) }
 
-        checkReview(now: now)
         checkTracking(now: now, idle: idle, tracking: tracking)
         checkDrift(now: now, tracking: tracking, distraction: distraction)
+        checkReview(now: now)
         checkIn(now: now, tracking: tracking)
     }
 
     /// What the user should be doing, for prompts and the pill.
     var currentTaskName: String {
-        if let name = focus.target?.name { return name }
+        if let block = focus.block, block.pausedAt == nil, let name = focus.target?.name { return name }
+        if let work = timer.working { return work.title }
         if let task = timer.draft.task?.name { return task }
         let notes = timer.draft.notes.trimmingCharacters(in: .whitespacesAndNewlines)
         if !notes.isEmpty { return notes }
@@ -118,7 +142,7 @@ final class ActivityWatcher {
             return
         }
         guard settings.watchDistractions, tracking, let label = distraction,
-              (allowedUntil[label] ?? .distantPast) < now else {
+              allowedLabel != label else {
             resetDrift()
             if tracking, let app = NSWorkspace.shared.frontmostApplication,
                app.bundleIdentifier != Bundle.main.bundleIdentifier, distraction == nil {
@@ -130,13 +154,13 @@ final class ActivityWatcher {
         let since = driftSince ?? now
         driftSince = since
         let elapsed = now.timeIntervalSince(since)
-        if elapsed >= 300, drift < .prompted {
+        if elapsed >= 180, drift < .prompted {
             drift = .prompted
             promptKind = .drift
+            checkInDue = false
+            lastCheckIn = .now
+            onMoment?(.change, PhraseFacts(minutes: Int(elapsed / 60)))
             onPrompt?()
-        } else if elapsed >= 120, drift < .notified {
-            drift = .notified
-            onDriftNotify?()
         } else if drift < .visual {
             drift = .visual
             stats.record { $0.drifts += 1 }
@@ -156,22 +180,25 @@ final class ActivityWatcher {
     func backToWork(dropDrift: Bool) {
         if dropDrift, let since = driftSince {
             let drifted = Date.now.timeIntervalSince(since)
-            timer.adjust(by: -drifted)
+            if let id = focus.block?.ownerID ?? timer.working?.id { timer.exclude(DateInterval(start: since, end: .now), from: id) }
             focus.discardIdle(drifted)
         }
+        allowedLabel = driftLabel
         lastWorkApp?.activate()
+        lastCheckIn = .now
         stats.record { $0.cameBack += 1 }
         resetDrift()
     }
 
-    /// The current distraction is legitimately work: don't nudge about it for 15 minutes.
+    /// The current distraction is legitimately work: don't nudge about it until the context changes.
     func allowForWork() {
-        if let label = driftLabel { allowedUntil[label] = Date.now.addingTimeInterval(15 * 60) }
+        allowedLabel = driftLabel
+        lastCheckIn = .now
         resetDrift()
     }
 
     func takeBreak() {
-        if focus.block?.isWorking == true { focus.startBreak() } else { timer.pause() }
+        if focus.block?.isWorking == true { focus.startBreak() } else if let id = timer.working?.id { timer.setRunning(false, id: id) }
         resetDrift()
         checkInDue = false
     }
@@ -200,11 +227,12 @@ final class ActivityWatcher {
             }
             return
         }
-        guard drift == .none, focus.block?.phase != .warmup,
+        guard drift == .none, focus.block == nil,
               now.timeIntervalSince(last) >= TimeInterval(settings.checkInMinutes * 60) else { return }
+        onMoment?(.check, PhraseFacts())
         checkInDue = true
         checkInShownAt = now
-        NSSound(named: "Tink")?.play()
+
     }
 
     func answerCheckIn(_ answer: CheckInAnswer) {
@@ -221,7 +249,7 @@ final class ActivityWatcher {
             guard let phase = focus.block?.phase else { return false }
             return phase == .breakDue || phase == .onBreak || phase == .breakOver
         }()
-        let eligible = settings.trackingReminders && settings.isConfigured && settings.isWorkTime(now)
+        let eligible = settings.trackingReminders && settings.isWorkTime(now)
             && !tracking && !onBreak && (snoozedUntil ?? .distantPast) < now
         guard eligible, idle < 120 else {
             reset()
@@ -235,10 +263,8 @@ final class ActivityWatcher {
         if elapsed >= 300, nudge < .prompted, !isInCall() {
             nudge = .prompted
             promptKind = .notTracking
+            onMoment?(.missed, PhraseFacts(minutes: Int(elapsed / 60), time: since))
             onPrompt?()
-        } else if elapsed >= 120, nudge < .notified {
-            nudge = .notified
-            onNotify?()
         } else if elapsed >= 60, nudge < .visual {
             nudge = .visual
         }
@@ -253,21 +279,22 @@ final class ActivityWatcher {
 
     /// Starts the timer, back-dated to when the untracked work began, optionally with the suggested project.
     func startTracking(useSuggestion: Bool) {
+        var draft = EntryDraft()
         if useSuggestion, let suggestion {
-            timer.draft.setClient(suggestion.choice.client)
-            timer.draft.setProject(suggestion.choice.project)
+            draft.setClient(suggestion.choice.client)
+            draft.setProject(suggestion.choice.project)
         }
-        let since = untrackedSince
-        if timer.session == nil {
-            timer.start()
-            if let since { timer.adjust(by: Date.now.timeIntervalSince(since)) }
-        } else {
-            timer.resume()
-        }
+        timer.begin(draft, choice: .parallel, since: untrackedSince ?? .now)
+        acceptedSuggestion()
+    }
+
+    func acceptedSuggestion() {
+        lastCheckIn = .now
         reset()
     }
 
     func notWorking() {
+        if let since = untrackedSince { ReviewDay.skip(DateInterval(start: since, end: .now)) }
         snoozedUntil = Date.now.addingTimeInterval(30 * 60)
         reset()
     }
@@ -286,13 +313,23 @@ final class ActivityWatcher {
     // MARK: End-of-day review
 
     private func checkReview(now: Date) {
-        guard settings.holdForReview, !history.pending.isEmpty else { return }
+        guard drift == .none, nudge == .none, !history.pending.isEmpty, settings.workDays.contains(Calendar.current.component(.weekday, from: now)) else { return }
         let calendar = Calendar.current
         let reviewAt = calendar.startOfDay(for: now).addingTimeInterval(TimeInterval(settings.reviewMinutes * 60))
-        guard now >= reviewAt else { return }
+        guard now >= reviewAt else { deferReviewSilently = false; return }
         let today = calendar.startOfDay(for: now).timeIntervalSince1970
         guard UserDefaults.standard.double(forKey: "lastReviewPrompt") < today else { return }
         UserDefaults.standard.set(today, forKey: "lastReviewPrompt")
+        lastCheckIn = now
+        checkInDue = false
+        if deferReviewSilently { deferReviewSilently = false; onReviewDue?(); return }
+        let date = history.pending.last?.start ?? now
+        let day = ReviewDay(date: date, history: history, timer: timer, settings: settings, now: now)
+        let first = day.conflicts.first
+        let minutes = first.flatMap { $0.seconds >= 60 && $0.seconds % 60 == 0 ? $0.seconds / 60 : nil }
+        onMoment?(.review, PhraseFacts(minutes: minutes, time: day.gaps.first?.start, count: first?.entries.count,
+                                     overlapCount: day.conflicts.count, missingClients: day.held.filter { !$0.hasCategory }.count,
+                                     gap: !day.gaps.isEmpty))
         onReviewDue?()
     }
 }
@@ -304,6 +341,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     var onStart: (() -> Void)?
     var onNotWorking: (() -> Void)?
     var onOpen: (() -> Void)?
+    var onReports: (() -> Void)?
     var onBack: (() -> Void)?
     var onAllow: (() -> Void)?
     private let driftId = "drift"
@@ -330,6 +368,15 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     func requestAuthorization() {
         guard isAvailable else { return }
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    func reportAlert(_ message: String) {
+        guard isAvailable else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Moxie Timer · Reports"
+        content.body = message
+        content.categoryIdentifier = "REPORTS"
+        center.add(UNNotificationRequest(identifier: "reports-" + UUID().uuidString, content: content, trigger: nil))
     }
 
     func postNotTracking(since: Date?, suggestion: String?) {
@@ -368,6 +415,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         let action = response.actionIdentifier
         DispatchQueue.main.async {
+            if response.notification.request.content.categoryIdentifier == "REPORTS" { self.onReports?(); return }
             switch action {
             case "START": self.onStart?()
             case "NOT_WORKING": self.onNotWorking?()

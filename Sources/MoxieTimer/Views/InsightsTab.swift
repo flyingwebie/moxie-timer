@@ -5,6 +5,9 @@ struct InsightsTab: View {
     @Environment(HistoryStore.self) private var history
     @Environment(StatsStore.self) private var stats
     @Environment(Clock.self) private var clock
+    @Environment(TimerStore.self) private var timer
+    @Environment(WidgetUI.self) private var ui
+    @Environment(AppSettings.self) private var settings
 
     enum Period: String, CaseIterable, Identifiable {
         case week = "Week", month = "Month", year = "Year"
@@ -26,15 +29,36 @@ struct InsightsTab: View {
 
     var body: some View {
         let range = interval(offset)
-        let current = InsightsData(interval: range, period: period, history: history, stats: stats, now: clock.now)
-        let previous = InsightsData(interval: comparisonInterval, period: period, history: history, stats: stats, now: clock.now)
+        let current = InsightsData(interval: range, period: period, history: history, stats: stats, now: clock.now, open: timer.openEntries(at: clock.now))
+        let previous = InsightsData(interval: comparisonInterval, period: period, history: history, stats: stats, now: clock.now, open: timer.openEntries(at: clock.now))
 
         VStack(alignment: .leading, spacing: 12) {
             controls
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     kpis(current, previous)
-                    unbilledCard(range)
+                    if let day = current.firstConflict {
+                        Button {
+                            ui.reviewDate = day
+                            ui.route = .review
+                        } label: {
+                            HStack {
+                                Image(systemName: "exclamationmark.circle")
+                                Text("\(DurationFormat.short(current.overlap)) shared · review before estimating fees")
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                            }.font(.callout.weight(.medium)).padding(12)
+                                .background(Theme.coral.opacity(0.13), in: .rect(cornerRadius: 10))
+                        }.buttonStyle(.plain)
+                    } else if current.billable > 0 {
+                        HStack {
+                            Text("Estimated fees").fontWeight(.semibold)
+                            Text(settings.rates.estimate(current.entries)).bold().foregroundStyle(Theme.mint)
+                            Spacer()
+                            Button("Client reports") { ui.route = .reports }.buttonStyle(.link)
+                        }.padding(.horizontal, 6)
+                    }
+                    unbilledCard(range, current)
                     if current.tracked == 0 && current.focus == 0 {
                         emptyState
                     } else {
@@ -43,14 +67,14 @@ struct InsightsTab: View {
                         clients(current)
                         hours(current)
                     }
-                    Text("Built from entries logged from this Mac and your focus blocks. Time logged elsewhere in Moxie isn't included.")
+                    Text("Tracked and billable totals count each second once, including open timers. Client breakdowns show time per task on this Mac.")
                         .font(.system(size: 10))
                         .foregroundStyle(Theme.faint)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.bottom, 4)
             }
-            .frame(height: 470)
+            .frame(height: min(470, (NSScreen.main?.visibleFrame.height ?? 755) - 214))
         }
         .padding(16)
         .task(id: range) { await MoxieEntriesCache.shared.refresh(range) }
@@ -337,18 +361,18 @@ struct InsightsTab: View {
     /// With MCP connected: billable time from Moxie's own entries, excluding anything already invoiced
     /// — true "unbilled" hours. Without it: billable time from local history, labelled "billable" since
     /// invoice state isn't knowable from the Public API.
-    private func unbilledRows(_ range: DateInterval) -> (rows: [UnbilledRow], confirmedUnbilled: Bool) {
+    private func unbilledRows(_ range: DateInterval, _ current: InsightsData) -> (rows: [UnbilledRow], confirmedUnbilled: Bool) {
         var byClient: [String: UnbilledRow] = [:]
         var byProject: [String: [String: TimeInterval]] = [:]
-        let confirmed = AppModel.shared.live.isActive
+        let confirmed = AppModel.shared.live.isActive && MoxieEntriesCache.shared.hasFetched(range)
         if confirmed {
-            for entry in MoxieEntriesCache.shared.entries(for: range) where entry.isBillable && !entry.isInvoiced {
+            for entry in MoxieEntriesCache.shared.entries(for: range) where entry.end != nil && entry.isBillable && !entry.isInvoiced {
                 let name = entry.clientName ?? "No client"
                 byClient[name, default: UnbilledRow(name: name)].hours += entry.duration
                 byProject[name, default: [:]][entry.projectName ?? "No project", default: 0] += entry.duration
             }
         } else {
-            for entry in history.entries(in: range) where entry.isBillable {
+            for entry in current.entries where entry.isBillable {
                 let name = entry.draft.client?.name ?? "No client"
                 byClient[name, default: UnbilledRow(name: name)].hours += entry.duration
                 byProject[name, default: [:]][entry.draft.project?.name ?? "No project", default: 0] += entry.duration
@@ -362,11 +386,11 @@ struct InsightsTab: View {
         return (rows, confirmed)
     }
 
-    private func unbilledCard(_ range: DateInterval) -> some View {
-        let (rows, confirmed) = unbilledRows(range)
+    private func unbilledCard(_ range: DateInterval, _ current: InsightsData) -> some View {
+        let (rows, confirmed) = unbilledRows(range, current)
         let total = rows.reduce(0) { $0 + $1.hours }
         let top = max(rows.first?.hours ?? 0, 1)
-        let title = confirmed ? "Unbilled this \(period.rawValue.lowercased())" : "Billable hours this \(period.rawValue.lowercased())"
+        let title = confirmed ? "Moxie · no invoice link" : "Billable timer total"
         return card {
             HStack {
                 CapsLabel(title)
@@ -439,7 +463,7 @@ struct InsightsTab: View {
                 }
             }
             if !confirmed {
-                Text("Turn on Moxie's live timer in Settings to see what's actually unbilled (this is billable time; invoice state isn't visible to the Public API).")
+                Text(current.overlap > 0 ? "Includes overlapping timers before allocation. Resolve shared time in Today." : "Local timers only. Connect live sync to check invoice links in Moxie.")
                     .font(.system(size: 9.5))
                     .foregroundStyle(Theme.faint)
             }
@@ -476,7 +500,7 @@ struct InsightsTab: View {
                                         Text(DurationFormat.short(row.total))
                                             .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                             .foregroundStyle(Theme.ink)
-                                        Text(percent(row.total, of: data.tracked))
+                                        Text(percent(row.total, of: data.timerTotal))
                                             .font(.system(size: 10.5).monospacedDigit())
                                             .foregroundStyle(Theme.muted)
                                             .frame(width: 32, alignment: .trailing)
@@ -658,17 +682,42 @@ struct InsightsData {
         return min(7, used.min() ?? 7)...max(19, used.max() ?? 19)
     }
 
-    init(interval: DateInterval, period: InsightsTab.Period, history: HistoryStore, stats: StatsStore, now: Date) {
+    let entries: [LoggedEntry]
+    let overlap: TimeInterval
+    let firstConflict: Date?
+    let timerTotal: TimeInterval
+
+    init(interval: DateInterval, period: InsightsTab.Period, history: HistoryStore, stats: StatsStore, now: Date,
+         open: [LoggedEntry] = []) {
         let calendar = Calendar.current
-        let entries = history.entries(in: interval)
-        tracked = entries.reduce(0) { $0 + $1.duration }
-        billable = entries.filter(\.isBillable).reduce(0) { $0 + $1.duration }
+        let entries = (history.entries + open).compactMap { item -> LoggedEntry? in
+            guard item.start < interval.end && item.end > interval.start else { return nil }
+            var part = item
+            part.start = max(item.start, interval.start)
+            part.end = min(item.end, interval.end)
+            return part.duration > 0 ? part : nil
+        }
+        self.entries = entries
+        timerTotal = entries.reduce(0) { $0 + $1.duration }
+        let conflicts = Billing.conflicts(entries)
+        firstConflict = conflicts.first?.span.start
+        overlap = conflicts.reduce(0) { $0 + $1.span.duration }
+        tracked = Billing.tracked(entries)
+        billable = Billing.tracked(entries.filter(\.isBillable))
         longestEntry = entries.max { $0.duration < $1.duration }
 
         // Per-day focus stats.
         var day = interval.start
         var trackedByDay: [Date: TimeInterval] = [:]
-        for entry in entries { trackedByDay[calendar.startOfDay(for: entry.start), default: 0] += entry.duration }
+        for span in Billing.union(entries.map(\.interval)) {
+            var cursor = span.start
+            while cursor < span.end {
+                let day = calendar.dateInterval(of: .day, for: cursor)!
+                let end = min(day.end, span.end)
+                trackedByDay[day.start, default: 0] += end.timeIntervalSince(cursor)
+                cursor = end
+            }
+        }
         var focusByDay: [Date: TimeInterval] = [:]
         while day < interval.end, day <= now {
             let record = stats.day(day)
@@ -735,7 +784,7 @@ struct InsightsData {
         .sorted { $0.total > $1.total }
 
         // Time by hour of day, split across hour boundaries.
-        for entry in entries {
+        for entry in Billing.union(entries.map(\.interval)) {
             var cursor = entry.start
             while cursor < entry.end {
                 let hour = calendar.component(.hour, from: cursor)

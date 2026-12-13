@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// A timer found running in Moxie while nothing is running here. Offered, not auto-adopted:
-/// "Keep here" adopts it, "Discard" deletes it from Moxie (permanent, confirmed), "Ignore" leaves it be.
+/// A timer already running in Moxie is offered for explicit adoption.
+/// "Use this timer" adopts it, "Discard" deletes it from Moxie (permanent, confirmed), "Keep mine local" leaves it be.
 struct RemoteTimerBanner: View {
     @Environment(MoxieLiveTimer.self) private var live
     @State private var confirmDiscard = false
@@ -24,11 +24,11 @@ struct RemoteTimerBanner: View {
                     Spacer(minLength: 0)
                 }
                 HStack(spacing: 6) {
-                    Button("Keep here") { live.acceptPendingRemote() }
+                    Button("Use this timer") { live.acceptPendingRemote() }
                         .buttonStyle(ChipButtonStyle())
                     Button("Discard") { confirmDiscard = true }
                         .buttonStyle(ChipButtonStyle())
-                    Button("Ignore") { live.ignorePendingRemote() }
+                    Button("Keep mine local") { live.ignorePendingRemote() }
                         .buttonStyle(ChipButtonStyle())
                     Spacer(minLength: 0)
                 }
