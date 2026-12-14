@@ -71,7 +71,7 @@ struct SettingsView: View {
     @State private var rateDraft = EntryDraft()
     private let panels = ["General","Timers & billing","Focus & breaks","Reminders","Companions","Voice & phrases","Moxie account","Local data"]
     private let icons = ["slider.horizontal.3","clock","scope","bell","pawprint","waveform","cloud","externaldrive"]
-    private let keywords = ["login window updates AI","rates currency projects mirror switch pause","duration idle timer","work hours schedule distractions calls review","pets quest wardrobe personality classic " + PetPortrait.names.joined(separator: " "),"mute prompt audio speech models quiet","login key email sync","history backups restore"]
+    private let keywords = ["login window updates AI","rates currency projects mirror switch pause","duration idle timer away discard keep","work hours schedule distractions calls review check-in checkins focus","pets quest wardrobe personality classic " + PetPortrait.names.joined(separator: " "),"mute prompt audio speech models quiet","login key email sync","history backups restore"]
 
     var body: some View {
         @Bindable var settings = settings

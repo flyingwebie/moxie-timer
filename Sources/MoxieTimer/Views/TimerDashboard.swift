@@ -402,7 +402,6 @@ struct TimerDashboard: View {
     @Environment(Clock.self) private var clock
     @Environment(FocusStore.self) private var focus
     @Environment(AppSettings.self) private var settings
-    @Environment(IdleMonitor.self) private var idle
     @Environment(ActivityWatcher.self) private var activity
     @Environment(PetStore.self) private var pet
 
@@ -462,7 +461,6 @@ struct TimerDashboard: View {
                     } else if reports.attention > 0 {
                         Button("Check report delivery  ›") { ui.route = .reports }.buttonStyle(.link)
                     }
-                    IdleDecisionView()
                     RemoteTimerBanner()
                     SaveNoticeBanner()
                     if let message = timer.lastError ?? history.storageError {

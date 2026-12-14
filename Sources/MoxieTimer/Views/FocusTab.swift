@@ -786,35 +786,6 @@ struct CelebrationBanner: View {
     }
 }
 
-/// "You were away" prompt from the idle monitor.
-struct IdleBanner: View {
-    @Environment(IdleMonitor.self) private var idle
-
-    var body: some View {
-        if let away = idle.pending {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("You were away \(DurationFormat.short(away.duration)) (\(away.start.formatted(date: .omitted, time: .shortened))–\(away.end.formatted(date: .omitted, time: .shortened)))",
-                      systemImage: "moon.zzz.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.ink)
-                Text("The timer kept running. What should happen to that time?")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.muted)
-                HStack(spacing: 6) {
-                    Button("Keep") { idle.keep() }.buttonStyle(ChipButtonStyle())
-                    Button("Discard") { idle.discard(andPause: false) }.buttonStyle(ChipButtonStyle())
-                    Button("Discard & pause") { idle.discard(andPause: true) }.buttonStyle(ChipButtonStyle())
-                }
-            }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Theme.warmup.opacity(0.1)))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.warmup.opacity(0.3)))
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-        }
-    }
-}
-
 /// Shown on top of the card while entries are held for review.
 struct ReviewBanner: View {
     @Environment(HistoryStore.self) private var history

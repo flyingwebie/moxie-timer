@@ -274,7 +274,6 @@ final class PetStore {
 
     private(set) var rewardDay = ""
     var rewardVisible = false
-    private var lastQuestionSpoken: Date = .distantPast
     private var promptMoment: Moment?
 
     func completeQuest(_ goal: DailyQuest, facts: PhraseFacts = PhraseFacts()) {
@@ -293,8 +292,7 @@ final class PetStore {
         }
     }
 
-    func prompt(_ moment: Moment, facts supplied: PhraseFacts) {
-        guard settings.petEnabled, settings.prompts.enabled, !isInCall() else { return }
+    private func promptFacts(_ moment: Moment, _ supplied: PhraseFacts) -> PhraseFacts {
         var facts = supplied
         if facts.count == nil && moment != .review { facts.count = timer.running.count }
         let owner = timer.clock(focus.block?.ownerID)
@@ -304,17 +302,42 @@ final class PetStore {
             facts.name = settings.petUserName
             facts.task = activity.currentTaskName
         }
+        return facts
+    }
+
+    private func speaks(_ moment: Moment) -> Bool {
+        settings.prompts.events.contains(moment) &&
+            (!settings.petVoiceImportantOnly || [.missed, .change, .focus, .review].contains(moment))
+    }
+
+    private func stillAsking(_ moment: Moment) -> Bool {
+        switch moment {
+        case .check: return activity.checkInDue && activity.checkInsEnabled
+        case .missed: return activity.nudge == .prompted && timer.working == nil
+        case .change: return activity.drift == .prompted
+        default: return false
+        }
+    }
+
+    func prompt(_ moment: Moment, facts supplied: PhraseFacts) {
+        guard settings.petEnabled, settings.prompts.enabled, !isInCall() else { return }
+        if moment == .win, activity.checkInDue || activity.nudge == .prompted || activity.drift == .prompted { return }
+        let facts = promptFacts(moment, supplied)
         guard let text = settings.prompts.next(moment, facts: facts) else { return }
         promptMoment = moment
         lastLineAt = .now
         lineIsDrift = false
         lineUntil = Date.now.addingTimeInterval(9)
         line = text
-        if moment == .back && Date.now.timeIntervalSince(lastQuestionSpoken) < 300 { return }
-        guard !settings.petVoiceImportantOnly || [.missed, .change, .focus, .review].contains(moment) else { return }
-        let previous = settings.prompts.spoken.last
-        voice.speak(text, moment: moment)
-        if settings.prompts.spoken.last != previous && [.missed,.change,.check].contains(moment) { lastQuestionSpoken = .now }
+        if moment == .back && Date.now.timeIntervalSince(voice.lastQuestionSpoken) < 300 { return }
+        guard speaks(moment) else { return }
+        let personal = settings.prompts.sayNames
+        let owner = focus.block?.ownerID ?? timer.working?.id
+        voice.speak(text, moment: moment) { [weak self] in
+            guard let self, self.speaks(moment), !personal || self.settings.prompts.sayNames else { return false }
+            guard moment.isQuestion else { return true }
+            return self.stillAsking(moment) && owner == (self.focus.block?.ownerID ?? self.timer.working?.id)
+        }
     }
 
     func question(_ moment: Moment) -> String? { promptMoment == moment ? line : nil }
@@ -409,7 +432,13 @@ final class PetStore {
         last.level = level
         updateExpression(now: now)
         if lineIsDrift, activity.drift == .none, activity.nudge < .notified { clearLine() }
-        if !lineIsDrift, line != nil, now >= lineUntil { clearLine() }
+        if let moment = promptMoment, moment.isQuestion {
+            if !stillAsking(moment) { clearLine() }
+        } else if !lineIsDrift, line != nil, now >= lineUntil {
+            // The bubble can fade before a slow voice has finished.
+            line = nil
+            promptMoment = nil
+        }
         if now.timeIntervalSince(lastSave) >= 30 { save() }
     }
 
@@ -508,7 +537,8 @@ final class PetStore {
     @ObservationIgnored var taskDue: (String) -> Date? = { _ in nil }
 
     func say(_ event: PetEvent) {
-        guard settings.prompts.enabled, !isInCall(), Date.now.timeIntervalSince(lastLineAt) > 9 else { return }
+        guard settings.prompts.enabled, !isInCall(), Date.now.timeIntervalSince(lastLineAt) > 9,
+              !activity.checkInDue, activity.nudge != .prompted, activity.drift != .prompted else { return }
         promptMoment = nil
         let now = Date.now
         let important = Self.importantEvents
@@ -540,19 +570,28 @@ final class PetStore {
         updateExpression(now: now)
 
 
-        let speakIt = settings.prompts.sayNames && (!settings.petVoiceImportantOnly || important.contains(event))
+        let speakIt = speaksPersonalLine(event)
         if prepared == nil, usesAI(for: event), now.timeIntervalSince(lastAIAt) >= 60 {
             lastAIAt = now
             let placeholder = text
             // Speak once, after the AI answers, so the voice doesn't say two different lines.
             Task { await writeWithAI(event, rules: rules, context: context, replacing: placeholder, thenSpeak: speakIt ? spoken : nil) }
         } else if speakIt {
-            voice.speak(spoken, moment: .win)
+            speakPersonalLine(spoken, for: event)
         }
         lastPrepareAt = .distantPast
     }
 
     private static let importantEvents: Set<PetEvent> = [.taskDone, .levelUp, .newPet, .blockDone, .driftFirm, .driftPrompt, .cameBack]
+
+    private func speaksPersonalLine(_ event: PetEvent) -> Bool {
+        settings.prompts.sayNames && settings.prompts.events.contains(.win) &&
+            (!settings.petVoiceImportantOnly || Self.importantEvents.contains(event))
+    }
+
+    private func speakPersonalLine(_ text: String, for event: PetEvent) {
+        voice.speak(text, moment: .win) { [weak self] in self?.speaksPersonalLine(event) == true }
+    }
 
     private func usesAI(for event: PetEvent) -> Bool {
         settings.petUseAI && ai.hasEnabledEngine && !skills.isQuiet
@@ -615,9 +654,9 @@ final class PetStore {
             let written = fill(template, for: event)
             memory.remember(template: template, said: written)
             line = PetSpeech.display(written)
-            if fallback != nil, settings.prompts.sayNames { voice.speak(written, moment: .win) }
+            if fallback != nil, settings.prompts.sayNames { speakPersonalLine(written, for: event) }
         } else if let fallback, settings.prompts.sayNames {
-            voice.speak(fallback, moment: .win)
+            speakPersonalLine(fallback, for: event)
         }
     }
 
@@ -666,10 +705,37 @@ final class PetStore {
 
     // MARK: Lines prepared ahead
 
-    /// Moments worth preparing: the ones the pet says often or that matter most.
+    /// Predict the next eligible question using the same facts and rotation as the live card.
+    /// Advancing a copy leaves the user's phrase rotation untouched until the card appears.
+    private func preparePrompts() async {
+        var candidates: [(Moment, PhraseFacts)] = []
+        if timer.working != nil {
+            if activity.checkInsEnabled { candidates.append((.check, PhraseFacts())) }
+            if settings.watchDistractions { candidates.append((.change, PhraseFacts(minutes: 3))) }
+            if let block = focus.block, block.isWorking {
+                candidates.append((.focus, PhraseFacts(minutes: Int(block.length / 60))))
+            }
+        } else if settings.trackingReminders, settings.isWorkTime(.now), let since = activity.untrackedSince {
+            candidates.append((.missed, PhraseFacts(minutes: 5, time: since)))
+        }
+        for (moment, supplied) in candidates {
+            guard canPrepareAudio, !Task.isCancelled else { return }
+            guard speaks(moment) else { continue }
+            var preview = settings.prompts
+            if let text = preview.next(moment, facts: promptFacts(moment, supplied)) {
+                await voice.prepare(text)
+            }
+        }
+    }
+
+    private var canPrepareAudio: Bool {
+        voice.preparesAhead && settings.petEnabled && settings.petVoiceVolume > 0 && !isInCall()
+            && focus.block?.phase != .onBreak && !settings.prompts.silent(at: .now)
+    }
+
+    /// The remaining personal reactions. Timer questions use the phrase bank above.
     private static let preparedEvents: [PetEvent] = [
-        .notTracking, .driftStart, .driftFirm, .driftPrompt, .cameBack, .taskDone, .blockDone, .breakStart,
-        .breakOver, .warmupDone, .checkInYes, .focusMilestone, .welcomeBack, .hello,
+        .taskDone, .breakOver, .warmupDone, .checkInYes, .focusMilestone, .welcomeBack, .hello,
     ]
 
     /// Fills `upNext` one moment at a time while nothing else is going on, and keeps the audio of each
@@ -684,16 +750,20 @@ final class PetStore {
             preparedSignature = signature
         }
         guard prepareTask == nil, now.timeIntervalSince(lastPrepareAt) >= 20, !isInCall() else { return }
-        let slowVoice = voice.preparesAhead
-        let anyAI = Self.preparedEvents.contains(where: usesAI)
-        guard slowVoice || anyAI, !skills.isQuiet else { return }
+        let prepareText = settings.petUseAI && ai.hasEnabledEngine && !skills.isQuiet
+            && settings.prompts.sayNames && settings.prompts.events.contains(.win)
+            && !settings.prompts.silent(at: now) && voice.engine != .off
+        guard canPrepareAudio || prepareText else { return }
         lastPrepareAt = now
         prepareRun += 1
         let run = prepareRun
         prepareTask = Task {
             defer { if prepareRun == run { prepareTask = nil } }
+            if canPrepareAudio { await preparePrompts() }
+            guard !skills.isQuiet else { return }
             for event in Self.preparedEvents {
-                guard !Task.isCancelled, !isInCall() else { return }
+                guard !Task.isCancelled, !isInCall(), settings.petEnabled, !settings.prompts.silent(at: .now) else { return }
+                guard speaksPersonalLine(event), canPrepareAudio || usesAI(for: event) else { continue }
                 let context = context()
                 let rules = skills.rules(for: event, context: context)
                 let situation = situationKey(rules)
@@ -708,7 +778,7 @@ final class PetStore {
                     upNext[event] = Prepared(template: template, situation: situation)
                 }
                 // {app} is only known at the moment itself, so those lines are voiced live.
-                if let template = upNext[event]?.template, !template.contains("{app}"), voice.preparesAhead {
+                if let template = upNext[event]?.template, !template.contains("{app}"), canPrepareAudio, speaksPersonalLine(event) {
                     await voice.prepare(fill(template, for: event))
                 }
             }
@@ -725,6 +795,7 @@ final class PetStore {
     func clearLine() {
         if line != nil { voice.stop() }
         line = nil
+        promptMoment = nil
         lineIsDrift = false
     }
 

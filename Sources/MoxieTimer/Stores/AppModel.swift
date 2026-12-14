@@ -142,7 +142,9 @@ final class AppModel {
         let calls = calls
         focus.isInCall = { calls.inCall }
         activity.isInCall = { calls.inCall }
+        let idle = idle
         idle.isInCall = { calls.inCall }
+        activity.isAway = { idle.isAway || idle.pending != nil }
         pet.isInCall = { calls.inCall }
         let settings = settings
         focus.canPlayCue = { !calls.inCall && settings.petVoiceEngine == "off" && !settings.prompts.silent(at: .now) }

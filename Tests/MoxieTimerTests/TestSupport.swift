@@ -20,7 +20,8 @@ class MoxieTestCase: XCTestCase {
         "timerState", "focusState", "focusWarmup",
         "mcpLiveTimer", "mcpRemoteActive", "mirrorIdentity", "promptPreferences", "ignoredGaps",
         "startChoice", "billingRates", "showQuest", "dailyQuest", "companion", "petState",
-        "petSpecies", "petName", "petEnabled",
+        "petSpecies", "petName", "petEnabled", "petVoiceEngine", "petVoiceVolume",
+        "idleThresholdMinutes", "checkInMinutes", "checkInDuringFocus", "watchDistractions",
         "inboxOnlyMine", "inboxIncludeTickets", "inboxFilterClient", "inboxFilterProject",
         "holdForReview", "userEmail", "apiBaseURL",
     ]

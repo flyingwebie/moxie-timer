@@ -41,6 +41,7 @@ final class ActivityWatcher {
     @ObservationIgnored let learner = ContextLearner()
     /// Set by the app: during calls drift nudges and check-ins pause, and the not-tracking reminder never takes over the screen.
     @ObservationIgnored var isInCall: () -> Bool = { false }
+    @ObservationIgnored var isAway: () -> Bool = { false }
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let timer: TimerStore
     @ObservationIgnored private let focus: FocusStore
@@ -76,20 +77,31 @@ final class ActivityWatcher {
     func silence() {
         reset()
         resetDrift()
-        lastCheckIn = .now
+        lastCheckIn = nil
         checkInDue = false
     }
 
     func poll() {
-        let now = Date.now
-        let idle = secondsIdle
+        poll(now: .now, idle: secondsIdle)
+    }
+
+    func poll(now: Date, idle: TimeInterval) {
         let work = timer.running.first { $0.id == focus.block?.ownerID } ?? timer.working
         let tracking = work != nil
         if isInCall(), Calendar.current.component(.hour, from: now) * 60 + Calendar.current.component(.minute, from: now) >= settings.reviewMinutes {
             deferReviewSilently = true
         }
-        if isInCall() || idle >= 120 || !settings.prompts.enabled || focus.block?.phase == .onBreak {
+        if isInCall() || isAway() || !settings.prompts.enabled || focus.block?.phase == .onBreak {
             silence()
+            return
+        }
+        // Reading or thinking for a couple of minutes shouldn't restart the interval.
+        if idle >= 120 {
+            reset()
+            resetDrift()
+            if checkInDue { lastCheckIn = now }
+            checkInDue = false
+            if !tracking || idle >= 300 { lastCheckIn = nil }
             return
         }
 
@@ -205,14 +217,14 @@ final class ActivityWatcher {
 
     // MARK: Check-ins
 
+    var checkInsEnabled: Bool {
+        guard settings.checkInMinutes > 0 else { return false }
+        guard let block = focus.block else { return true }
+        return settings.checkInDuringFocus && block.isWorking && block.pausedAt == nil
+    }
+
     private func checkIn(now: Date, tracking: Bool) {
-        if isInCall() {
-            // Restart the interval after the call instead of asking right away.
-            if checkInDue { checkInDue = false }
-            lastCheckIn = tracking ? now : nil
-            return
-        }
-        guard tracking, settings.checkInMinutes > 0 else {
+        guard tracking, checkInsEnabled else {
             lastCheckIn = nil
             if checkInDue { checkInDue = false }
             return
@@ -227,12 +239,10 @@ final class ActivityWatcher {
             }
             return
         }
-        guard drift == .none, focus.block == nil,
-              now.timeIntervalSince(last) >= TimeInterval(settings.checkInMinutes * 60) else { return }
-        onMoment?(.check, PhraseFacts())
+        guard drift == .none, now.timeIntervalSince(last) >= TimeInterval(settings.checkInMinutes * 60) else { return }
         checkInDue = true
         checkInShownAt = now
-
+        onMoment?(.check, PhraseFacts())
     }
 
     func answerCheckIn(_ answer: CheckInAnswer) {

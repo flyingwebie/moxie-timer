@@ -45,8 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             overlay.sync()
 
             model.idle.onReturn = { [weak panel] in
+                model.activity.silence()
                 panel?.setVisible(true)
-                model.ui.home()
             }
 
             // Not-tracking reminder: visual cue followed by one question.
