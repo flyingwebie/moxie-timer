@@ -150,7 +150,10 @@ final class PetVoice {
     init(settings: AppSettings, ai: AIService) {
         self.settings = settings
         self.ai = ai
-        let delegate = SynthDelegate(onEnd: { [weak self] utterance in
+        let delegate = SynthDelegate(onStart: { [weak self] utterance in
+            guard let self, self.pendingUtterances[utterance] != nil else { return }
+            self.playbackStarted()
+        }, onEnd: { [weak self] utterance in
             guard let self, self.pendingUtterances.removeValue(forKey: utterance) != nil, self.pendingUtterances.isEmpty else { return }
             self.isSpeaking = false
         })
@@ -196,32 +199,57 @@ final class PetVoice {
     /// Says a pet line (markup included). A newer line replaces one that hasn't started yet.
     @ObservationIgnored var inCall: () -> Bool = { false }
     @ObservationIgnored var onBreak: () -> Bool = { false }
-    @ObservationIgnored private var expiry: Date?
+    struct AutomaticLine {
+        let moment: Moment
+        let requested: Date
+        let isCurrent: () -> Bool
+        var started = false
+
+        func allowed(by prefs: PromptPreferences, at now: Date) -> Bool {
+            guard isCurrent(), prefs.events.contains(moment), !prefs.silent(at: now) else { return false }
+            // A playing line has already consumed its slot. Only pending audio can expire.
+            if started { return true }
+            let lifetime: TimeInterval = moment.isQuestion ? 45 : 15
+            return now.timeIntervalSince(requested) < lifetime && prefs.canSpeak(moment, at: now)
+        }
+    }
+
+    @ObservationIgnored private var automatic: AutomaticLine?
+    private(set) var lastQuestionSpoken = Date.distantPast
+
     private var allowed: Bool {
         guard !inCall() else { return false }
-        guard let expiry else { return true }
-        return Date.now < expiry && !onBreak() && settings.petEnabled && !settings.prompts.silent(at: .now)
+        guard let line = automatic else { return true }
+        return !onBreak() && settings.petEnabled && settings.petVoiceVolume > 0
+            && line.allowed(by: settings.prompts, at: .now)
+    }
+
+    private func playbackStarted() {
+        guard let line = automatic, !line.started else { return }
+        let now = Date.now
+        guard allowed, settings.prompts.recordPlayback(line.moment, at: now) else { stop(); return }
+        automatic?.started = true
+        if line.moment.isQuestion { lastQuestionSpoken = now }
     }
 
     func cancelIfSuppressed() {
-        if expiry != nil && (inCall() || onBreak() || !settings.petEnabled || settings.prompts.silent(at: .now)) {
-            stop()
-            expiry = nil
-        }
+        if automatic != nil && !allowed { stop() }
     }
 
     func preview(_ text: String) {
         guard !inCall() else { return }
-        if engine == .off { expiry = nil; speakWithSystem(text) } else { speak(text) }
+        if engine == .off { stop(); speakWithSystem(text) } else { speak(text) }
     }
 
-    func speak(_ text: String, moment: Moment? = nil) {
-        guard !inCall(), engine != .off else { return }
-        if let moment {
-            guard settings.petEnabled, !onBreak(), settings.prompts.reserve(moment, at: .now) else { return }
-            expiry = Date.now.addingTimeInterval(15)
-        } else { expiry = nil }
-        guard engine != .off, PetSpeech.hasWords(text) else { return }
+    func speak(_ text: String, moment: Moment? = nil, isCurrent: @escaping () -> Bool = { true }) {
+        guard !inCall(), engine != .off, PetSpeech.hasWords(text) else { return }
+        let request = moment.map { AutomaticLine(moment: $0, requested: .now, isCurrent: isCurrent) }
+        if let request {
+            guard settings.petEnabled, settings.petVoiceVolume > 0, !onBreak(),
+                  request.allowed(by: settings.prompts, at: .now) else { return }
+        }
+        stop()
+        automatic = request
         lastUse = .now
         lastError = nil
         switch engine {
@@ -232,12 +260,14 @@ final class PetVoice {
     }
 
     func stop() {
+        automatic = nil
         generation += 1
         queued = nil
         playWhenPrepared = nil
         retireUtterances()
         synthesizer.stopSpeaking(at: .immediate)
         player?.stop()
+        audioEngine?.pause()
         isSpeaking = false
     }
 
@@ -251,7 +281,6 @@ final class PetVoice {
     }
 
     private func speakWithSystem(_ text: String) {
-        stop()
         let voice = AVSpeechSynthesisVoice(identifier: settings.petSystemVoice)
             ?? AVSpeechSynthesisVoice(language: Locale.preferredLanguages.first)
         let tone = Self.systemTone(for: PetSpeech.emotion(of: text))
@@ -336,9 +365,7 @@ final class PetVoice {
     }
 
     private func speakWithModel(_ text: String) {
-        retireUtterances()
-        synthesizer.stopSpeaking(at: .immediate)
-        player?.stop()
+        guard allowed else { return }
         guard localState != .installing, localState != .notInstalled else {
             lastError = "\(engine.modelName) isn't installed yet (Pet & Voice tab)."
             return
@@ -384,14 +411,13 @@ final class PetVoice {
     }
 
     /// Generates a line's audio ahead of time, so it plays at once when the pet says it.
-    /// Only while the model is already loaded, and it waits for any line being spoken.
+    /// Live requests take priority. The next preparation pass retries anything skipped.
     func prepare(_ text: String) async {
         guard engine.isLocal, PetSpeech.hasWords(text) else { return }
         let line = modelText(text)
         let key = cacheKey(line)
-        guard audioCache[key] == nil, preparingKey == nil else { return }
-        while isGenerating { try? await Task.sleep(for: .milliseconds(500)) }
-        guard localState == .ready, let worker, worker.isRunning, audioCache[key] == nil, preparingKey == nil else { return }
+        guard !Task.isCancelled, !isGenerating, localState == .ready, let worker, worker.isRunning,
+              audioCache[key] == nil, preparingKey == nil else { return }
         preparingKey = key
         defer { preparingKey = nil }
         do {
@@ -603,6 +629,7 @@ final class PetVoice {
             }
         }
         player.play()
+        playbackStarted()
     }
 
     private static let kokoroPace = 0.9
@@ -858,10 +885,19 @@ private final class LineBuffer: @unchecked Sendable {
     }
 }
 
-/// Reports each Mac-voice utterance that ends (stopping one reports it as finished, too).
+/// Tracks actual playback across the segments of a Mac-voice line.
 private final class SynthDelegate: NSObject, AVSpeechSynthesizerDelegate {
+    let onStart: @MainActor (ObjectIdentifier) -> Void
     let onEnd: @MainActor (ObjectIdentifier) -> Void
-    init(onEnd: @escaping @MainActor (ObjectIdentifier) -> Void) { self.onEnd = onEnd }
+    init(onStart: @escaping @MainActor (ObjectIdentifier) -> Void, onEnd: @escaping @MainActor (ObjectIdentifier) -> Void) {
+        self.onStart = onStart
+        self.onEnd = onEnd
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
+        Task { @MainActor in onStart(id) }
+    }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         let id = ObjectIdentifier(utterance)

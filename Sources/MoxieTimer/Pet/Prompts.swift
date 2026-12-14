@@ -4,6 +4,8 @@ enum Moment: String, Codable, CaseIterable {
     case missed = "Missed timer", change = "Task switch", check = "Check-in"
     case back = "Back on task", focus = "Focus finished", review = "Time review", win = "Quest complete"
 
+    var isQuestion: Bool { self == .check || self == .missed || self == .change }
+
     var templates: [String] {
         switch self {
         case .missed: return [
@@ -98,7 +100,7 @@ enum Frequency: String, Codable, CaseIterable {
         switch self {
         case .text: return (0, 12, [])
         case .quiet: return (1, 30, [.missed, .review])
-        case .balanced, .custom: return (3, 12, [.missed, .change, .focus, .review])
+        case .balanced, .custom: return (3, 12, [.missed, .change, .check, .focus, .review])
         case .chatty: return (6, 6, Set(Moment.allCases))
         }
     }
@@ -180,10 +182,16 @@ struct PromptPreferences: Codable, Equatable {
                                 (minute >= quietStart || minute < quietEnd))
     }
 
-    mutating func reserve(_ event: Moment, at date: Date) -> Bool {
+    func canSpeak(_ event: Moment, at date: Date) -> Bool {
         guard events.contains(event), !silent(at: date) else { return false }
+        let recent = spoken.filter { date.timeIntervalSince($0) < 3600 }
+        return recent.count < limit && recent.allSatisfy { date.timeIntervalSince($0) >= Double(gap * 60) }
+    }
+
+    /// Only commit the rolling budget when the first segment actually starts.
+    mutating func recordPlayback(_ event: Moment, at date: Date) -> Bool {
+        guard canSpeak(event, at: date) else { return false }
         spoken.removeAll { date.timeIntervalSince($0) >= 3600 }
-        guard spoken.count < limit, spoken.allSatisfy({ date.timeIntervalSince($0) >= Double(gap * 60) }) else { return false }
         spoken.append(date)
         return true
     }

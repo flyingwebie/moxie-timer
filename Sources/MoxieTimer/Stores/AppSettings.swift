@@ -92,7 +92,15 @@ final class AppSettings {
     }
 
     // MARK: Pet
-    var prompts = (try? JSONDecoder().decode(PromptPreferences.self, from: UserDefaults.standard.data(forKey: "promptPreferences") ?? Data())) ?? PromptPreferences() {
+    var prompts: PromptPreferences = {
+        guard let data = UserDefaults.standard.data(forKey: "promptPreferences"),
+              var saved = try? JSONDecoder().decode(PromptPreferences.self, from: data) else { return PromptPreferences() }
+        // Only upgrade the original Balanced event list. Editing individual events selects Custom.
+        if saved.frequency == .balanced, saved.events == [.missed, .change, .focus, .review] {
+            saved.events.insert(.check)
+        }
+        return saved
+    }() {
         didSet { defaults.set(try? JSONEncoder().encode(prompts), forKey: "promptPreferences") }
     }
     var companion = UserDefaults.standard.string(forKey: "companion") ?? (UserDefaults.standard.string(forKey: "petSpecies") == nil ? "Pip" : "Classic") {
@@ -196,6 +204,10 @@ final class AppSettings {
         didSet { defaults.set(checkInMinutes, forKey: "checkInMinutes") }
     }
 
+    var checkInDuringFocus: Bool {
+        didSet { defaults.set(checkInDuringFocus, forKey: "checkInDuringFocus") }
+    }
+
     /// Read window titles (Accessibility permission) to improve project suggestions.
     var useWindowTitles: Bool {
         didSet { defaults.set(useWindowTitles, forKey: "useWindowTitles") }
@@ -232,6 +244,7 @@ final class AppSettings {
         distractionKeywords = defaults.stringArray(forKey: "distractionKeywords")
             ?? ["youtube", "reddit", "facebook", "instagram", "netflix", "tiktok", "twitch"]
         checkInMinutes = defaults.object(forKey: "checkInMinutes") as? Int ?? 25
+        checkInDuringFocus = defaults.object(forKey: "checkInDuringFocus") as? Bool ?? true
         ticketDoneStatus = defaults.string(forKey: "ticketDoneStatus") ?? "Closed"
         ticketDefaultType = defaults.string(forKey: "ticketDefaultType") ?? ""
         completeInMoxie = defaults.object(forKey: "completeInMoxie") as? Bool ?? false

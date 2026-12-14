@@ -292,6 +292,17 @@ struct DistractionSettingsSection: View {
                 .labelsHidden()
                 .frame(width: 90)
             }
+            Toggle("Check in during focus blocks", isOn: $settings.checkInDuringFocus)
+                .toggleStyle(.switch)
+                .tint(Theme.navy)
+                .controlSize(.small)
+                .font(.system(size: 12))
+                .disabled(settings.checkInMinutes == 0)
+            if settings.checkInMinutes > 0 {
+                Text("Voice & phrases controls which check-ins are spoken. Quiet hours and speech limits still apply.")
+                    .font(.system(size: 11)).foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

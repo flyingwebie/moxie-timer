@@ -178,22 +178,3 @@ struct FocusDashboard: View {
         }.buttonStyle(.plain).padding(20).foregroundStyle(.white).background(Theme.night)
     }
 }
-
-struct IdleDecisionView: View {
-    @Environment(IdleMonitor.self) private var idle
-    @Environment(TimerStore.self) private var timer
-    @State private var excluded = Set<UUID>()
-    var body: some View {
-        if let away = idle.pending {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Away \(away.start.formatted(date: .omitted, time: .shortened)) – \(away.end.formatted(date: .omitted, time: .shortened))").bold()
-                ForEach(timer.clocks.filter { away.affected.contains($0.id) }) { item in
-                    Toggle("Remove from \(item.title)", isOn: Binding(get: { excluded.contains(item.id) }, set: { value in
-                        if value { excluded.insert(item.id) } else { excluded.remove(item.id) }
-                    }))
-                }
-                Button(excluded.isEmpty ? "Keep all" : "Apply correction") { idle.resolve(excluding: excluded) }
-            }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(Theme.lavender, in: .rect(cornerRadius: 12)).padding(.horizontal)
-        }
-    }
-}

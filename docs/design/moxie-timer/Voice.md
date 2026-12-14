@@ -8,17 +8,17 @@
 | --- | ---: | ---: | --- |
 | Text only | 0 | — | Silent cards with the same actions |
 | Quiet | 1 | 30 min | Missing time or a requested daily review |
-| Balanced | 3 | 12 min | Missing time, a possible change of task and focus endings |
-| Chatty | 6 | 6 min | Also enables selected check-ins, returns and celebrations |
+| Balanced | 3 | 12 min | Missing time, task changes, check-ins, focus endings and reviews |
+| Chatty | 6 | 6 min | Also enables returns and celebrations |
 | Custom | 0–8 | 5–60 min | Choose events, limits and quiet hours independently |
 
-These are ceilings shared by every timer. A quiet hour with no useful prompt stays quiet. Turning **Pet prompts** off hides optional bubbles and speech. Billing conflicts and save failures remain visible. The waveform in the widget offers **Mute for 30 minutes**, **Mute until tomorrow** and **Voice settings**.
+These limits apply across all timers and count a line once playback starts. A quiet hour with no useful prompt stays quiet. Turning **Pet prompts** off hides optional bubbles and speech. Billing conflicts and save failures remain visible. The waveform in the widget offers **Mute for 30 minutes**, **Mute until tomorrow** and **Voice settings**.
 
 | Moment | Trigger and response |
 | --- | --- |
 | Missed start | During work hours, show an untracked indicator after 1 active minute without a relevant clock. After 5 minutes, ask once. A background export alone should not suppress this. Offer the detected start, now or skip. |
 | Possible switch | After 3 minutes in a user-marked distraction or a different known project, ask about the focused task. Keep timing. Offer return, switch or “This is work”. Suppress a dismissed suggestion for this context until it changes. |
-| Check-in | Optional every 25 minutes. Skip if a focus block is active, another prompt was just answered or the user is away. Offer continue, switch and take a break. |
+| Check-in | Defaults to every 25 minutes, including active focus blocks. Settings → Reminders can exclude blocks. Wait during brief inactivity and restart after a call, break or confirmed absence. Offer continue, switch and take a break. |
 | Return | Show the saved step after an explicit return. Keep it silent if the question that caused it was spoken. |
 | Focus ending | Give one cue. Offer a break or another block. Never stop client clocks because a block ended. |
 | Review | Once at the chosen review time on workdays, only when there is something to resolve. If a call is in progress, offer a silent summary afterwards. |

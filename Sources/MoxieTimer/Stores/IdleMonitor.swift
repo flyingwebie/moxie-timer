@@ -16,13 +16,17 @@ final class IdleMonitor {
     private(set) var pending: Away?
 
     var thresholdMinutes: Int {
-        didSet { UserDefaults.standard.set(thresholdMinutes, forKey: "idleThresholdMinutes") }
+        didSet {
+            UserDefaults.standard.set(thresholdMinutes, forKey: "idleThresholdMinutes")
+            if thresholdMinutes == 0 { awaySince = nil }
+        }
     }
 
     @ObservationIgnored var onReturn: (() -> Void)?
     @ObservationIgnored private let timer: TimerStore
     @ObservationIgnored private let focus: FocusStore
     @ObservationIgnored private var awaySince: Date?
+    var isAway: Bool { awaySince != nil }
     @ObservationIgnored private var poller: Timer?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
@@ -32,17 +36,24 @@ final class IdleMonitor {
         thresholdMinutes = UserDefaults.standard.object(forKey: "idleThresholdMinutes") as? Int ?? 5
 
         let poller = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.poll() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.poll(now: .now, secondsIdle: self.secondsIdle)
+            }
         }
         RunLoop.main.add(poller, forMode: .common)
         self.poller = poller
 
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.markAway(since: .now) }
+            MainActor.assumeIsolated {
+                guard let self, self.thresholdMinutes > 0, self.pending == nil, !self.isInCall(),
+                      !self.timer.running.isEmpty, !self.isAway else { return }
+                self.awaySince = .now
+            }
         })
         observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.cameBack() }
+            MainActor.assumeIsolated { self?.cameBack(at: .now) }
         })
     }
 
@@ -55,38 +66,36 @@ final class IdleMonitor {
     @ObservationIgnored var isInCall: () -> Bool = { false }
     @ObservationIgnored private var lastCallSeen: Date?
 
-    private func poll() {
-        guard thresholdMinutes > 0, pending == nil else { return }
+    func poll(now: Date, secondsIdle: TimeInterval) {
         if isInCall() {
             awaySince = nil
-            lastCallSeen = .now
+            lastCallSeen = now
             return
         }
-        // Keyboard silence during a call isn't time away: only count idle time since the call ended.
-        let sinceCall = lastCallSeen.map { Date.now.timeIntervalSince($0) } ?? .infinity
+        guard thresholdMinutes > 0, pending == nil else { return }
+        // Exclude the call itself, even if nobody touched the keyboard during it.
+        let sinceCall = lastCallSeen.map { now.timeIntervalSince($0) } ?? .infinity
         let idle = min(secondsIdle, sinceCall)
-        if awaySince == nil {
-            if !timer.running.isEmpty, idle >= TimeInterval(thresholdMinutes * 60) {
-                markAway(since: Date.now.addingTimeInterval(-idle))
-            }
-        } else if idle < 5 {
-            cameBack()
+        let lastInput = now.addingTimeInterval(-idle)
+        if let start = awaySince {
+            // A single click can already be over five seconds old when a delayed poll fires.
+            if lastInput.timeIntervalSince(start) > 1 { cameBack(at: lastInput) }
+        } else if !timer.running.isEmpty, idle >= TimeInterval(thresholdMinutes * 60) {
+            awaySince = lastInput
         }
     }
 
-    private func markAway(since start: Date) {
-        guard !timer.running.isEmpty, awaySince == nil else { return }
-        awaySince = start
-    }
-
-    private func cameBack() {
+    private func cameBack(at end: Date) {
         guard let start = awaySince else { return }
         awaySince = nil
-        let away = Away(affected: Set(timer.running.map(\.id)), start: start, end: .now)
-        // Ignore short blips (e.g. a quick sleep/wake).
-        guard away.duration >= 60, timer.session != nil else { return }
-        pending = away
-
+        guard thresholdMinutes > 0, pending == nil, !isInCall(),
+              end.timeIntervalSince(start) >= TimeInterval(thresholdMinutes * 60) else { return }
+        let interval = DateInterval(start: start, end: end)
+        let affected = timer.clocks.filter { clock in
+            clock.session.intervals(at: end).contains { ($0.intersection(with: interval)?.duration ?? 0) > 0 }
+        }
+        guard !affected.isEmpty else { return }
+        pending = Away(affected: Set(affected.map(\.id)), start: start, end: end)
         onReturn?()
     }
 
@@ -96,15 +105,17 @@ final class IdleMonitor {
 
     func discard(andPause: Bool) {
         guard let away = pending else { return }
+        if andPause {
+            for id in away.affected { timer.setRunning(false, id: id) }
+        }
         resolve(excluding: away.affected)
-        if andPause { timer.pauseAll() }
     }
 
     func resolve(excluding ids: Set<UUID>) {
         guard let away = pending else { return }
         pending = nil
         let interval = DateInterval(start: away.start, end: away.end)
-        let affected = ids.intersection(away.affected)
+        let affected = ids.intersection(away.affected).intersection(timer.clocks.map(\.id))
         if let block = focus.block, let id = block.ownerID, affected.contains(id) {
             focus.discardIdle(max(0, away.end.timeIntervalSince(max(block.startedAt, away.start))))
         }

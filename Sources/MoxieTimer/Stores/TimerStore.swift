@@ -257,7 +257,7 @@ final class TimerStore {
         undo = previous
         undoIdle = true
         undoSelection = selectedID
-        notice = "Idle time removed from \(ids.count) timers."
+        notice = ids.count == 1 ? "Idle time removed from one timer." : "Idle time removed from \(ids.count) timers."
     }
 
     func restoreIdle(_ id: UUID) {

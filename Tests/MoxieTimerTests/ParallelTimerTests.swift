@@ -181,17 +181,17 @@ final class ParallelTimerTests: MoxieTestCase {
     func testRollingVoiceWindowAcrossEventsAndRelaunch() throws {
         var prefs = PromptPreferences()
         prefs.quietHours = false
-        XCTAssertTrue(prefs.reserve(.missed, at: at(0)))
-        XCTAssertFalse(prefs.reserve(.change, at: at(719)))
-        XCTAssertTrue(prefs.reserve(.change, at: at(720)))
-        XCTAssertTrue(prefs.reserve(.focus, at: at(1440)))
+        XCTAssertTrue(prefs.recordPlayback(.missed, at: at(0)))
+        XCTAssertFalse(prefs.recordPlayback(.change, at: at(719)))
+        XCTAssertTrue(prefs.recordPlayback(.change, at: at(720)))
+        XCTAssertTrue(prefs.recordPlayback(.focus, at: at(1440)))
         var restored = try JSONDecoder().decode(PromptPreferences.self, from: JSONEncoder().encode(prefs))
-        XCTAssertFalse(restored.reserve(.review, at: at(3000)))
-        XCTAssertTrue(restored.reserve(.review, at: at(3600)))
+        XCTAssertFalse(restored.recordPlayback(.review, at: at(3000)))
+        XCTAssertTrue(restored.recordPlayback(.review, at: at(3600)))
         restored.mutedUntil = at(6000)
-        XCTAssertFalse(restored.reserve(.review, at: at(5100)))
+        XCTAssertFalse(restored.recordPlayback(.review, at: at(5100)))
         restored.preset(.text)
-        XCTAssertFalse(restored.reserve(.review, at: at(7200)))
+        XCTAssertFalse(restored.recordPlayback(.review, at: at(7200)))
     }
 
     func testPhraseRotationPrivacyAndQuietHours() throws {

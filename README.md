@@ -76,7 +76,8 @@ More detail:
 - **Focus on this** starts a block on one timer. Selecting another timer leaves the block attached to its task.
   Switching away pauses that task and its block. End the block to keep tracking without a countdown.
 - **Staying on task** includes a visual reminder after one active minute without a timer, a question after
-  five minutes and an optional check-in every 25 minutes. Mark distracting apps and sites in Settings.
+  five minutes and an optional check-in every 25 minutes. In **Settings → Reminders**, choose the interval,
+  turn check-ins during focus blocks on or off, and mark distracting apps and sites.
   After three minutes away from the task, return, switch, or tell the widget this is work.
 - **Finish** saves the time and clears the task from Up next. Closing tasks and tickets in Moxie from the widget is
   opt-in (Settings → Focus & breaks).
@@ -101,7 +102,9 @@ More detail:
   highlighted) and the entry list all follow the week you're viewing; click a day in the chart to list only that day.
   Click an entry for all its details: times, project, task, notes, billable, whether it was sent, and its Moxie ID.
 - **Missing time** appears after one active minute during work hours. At five minutes, choose the suggested start, now or skip.
-- **Idle detection:** come back after time away (or sleep) and keep or discard that time.
+- **Idle detection** asks about time away on the widget, even when collapsed. Choose **Keep**, **Discard**
+  or **Discard & pause**. With several timers, choose which ones to correct. Change the five-minute
+  threshold under **Settings → Focus & breaks → Ask about time away after**.
 - **Project suggestions:** the app learns which apps (and, with Accessibility permission, which window titles) go with
   which client or project, and suggests them. The learned data stays in a local file.
 
@@ -207,7 +210,9 @@ focus block or a break. You can hide the pet and keep tracking.
 <img src="docs/images/workspace/voice.png" alt="Voice frequencies, quiet hours and phrase previews" width="100%">
 
 In **Settings → Voice & phrases**, choose Text only, Quiet, Balanced, Chatty or Custom.
-Balanced allows up to three prompts per rolling hour, at least 12 minutes apart across all timers.
+Balanced includes spoken check-ins and allows up to three spoken prompts per rolling hour, at least
+12 minutes apart across all timers. If a check-in comes sooner, the card still appears. Only playback
+counts toward the limit. Chatty allows up to six spoken prompts per hour, at least six minutes apart.
 Use the waveform to mute until tomorrow or for 30 minutes. Calls and breaks suppress automatic speech.
 Personal names are off by default. Preview, favourite, retire or write phrases for each moment.
 See the [phrase bank and timing rules](docs/design/moxie-timer/Voice.md).
