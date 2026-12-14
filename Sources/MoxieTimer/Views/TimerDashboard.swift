@@ -133,8 +133,57 @@ struct PillBar: View {
     @Environment(CallDetector.self) private var calls
     @State private var choosing = false
     @FocusState private var highlighted: UUID?
+    private static let visibleOthers = 3
+
+    /// Every timer except the main one, running ones first.
+    private var others: [WorkClock] {
+        let rest = timer.clocks.filter { $0.id != timer.selectedID }
+        return rest.filter(\.session.isRunning) + rest.filter { !$0.session.isRunning }
+    }
 
     var body: some View {
+        VStack(spacing: 0) {
+            main
+            if !others.isEmpty {
+                Rectangle().fill(.white.opacity(0.12)).frame(height: 1).padding(.horizontal, 18)
+                VStack(spacing: 0) {
+                    ForEach(others.prefix(Self.visibleOthers)) { otherRow($0) }
+                    if others.count > Self.visibleOthers {
+                        Button("\(others.count - Self.visibleOthers) more…") { choosing = true }
+                            .font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.75)).frame(height: 24)
+                    }
+                }.padding(.vertical, 6)
+            }
+        }
+        .buttonStyle(.plain).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+        .frame(width: 440)
+        .background(Theme.night, in: .rect(cornerRadius: 27)).shadow(color: .black.opacity(0.2), radius: 11, y: 6)
+    }
+
+    private func otherRow(_ item: WorkClock) -> some View {
+        let running = item.session.isRunning
+        return HStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Circle().fill(running ? Color.mint : .gray).frame(width: 8, height: 8).frame(width: 46)
+                Text(item.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Text(item.elapsed(clock.now)).monospacedDigit()
+            }
+            .foregroundStyle(.white.opacity(running ? 0.92 : 0.6))
+            .frame(height: 34).overlay(WindowDragArea { timer.select(item.id) })
+            .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+            .accessibilityAction { timer.select(item.id) }
+            .help(item.title + "\n" + item.status(timer) + "\nClick to make this the main timer")
+            Button {
+                if running { timer.setRunning(false, id: item.id) } else { ui.resume(item, timer: timer) }
+            } label: {
+                Image(systemName: running ? "pause.fill" : "play.fill").font(.system(size: 10, weight: .bold))
+                    .frame(width: 26, height: 26).background(.white.opacity(0.14), in: Circle()).contentShape(Circle())
+            }.help(running ? "Pause" : "Resume").accessibilityLabel((running ? "Pause " : "Resume ") + item.title)
+        }
+        .font(.system(size: 13, weight: .medium)).padding(.leading, 10).padding(.trailing, 22)
+    }
+
+    private var main: some View {
         HStack(spacing: 10) {
             if settings.petEnabled {
                 Button { ui.home(.pet) } label: { PetPortrait(size: 46, pose: timer.running.isEmpty ? "Pip" : "Work") }
@@ -213,9 +262,7 @@ struct PillBar: View {
             }
             CircleIconButton(systemName: "plus", size: 34, filled: true, help: "New timer") { ui.compose() }
         }
-        .buttonStyle(.plain).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-        .padding(.leading, 10).padding(.trailing, 18).frame(width: 440, height: 54)
-        .background(Theme.night, in: Capsule()).shadow(color: .black.opacity(0.2), radius: 11, y: 6)
+        .padding(.leading, 10).padding(.trailing, 18).frame(height: 54)
     }
 }
 
@@ -363,7 +410,11 @@ struct TimerDashboard: View {
         HStack(alignment: .top, spacing: 0) {
             ScrollView {
                 VStack(spacing: 0) {
+                    if timer.clocks.count > 1 { timersHeader }
                     if let item = timer.selected { hero(item) } else { empty }
+                    ForEach(timer.clocks.filter { $0.id != timer.selectedID }) { item in
+                        TimerCard(item: item).padding(.horizontal, 16).padding(.top, 8)
+                    }
                     Button { ui.compose() } label: {
                         Label("New timer", systemImage: "plus").frame(maxWidth: .infinity)
                     }.buttonStyle(PrimaryButtonStyle()).padding(.horizontal, 16).padding(.vertical, 14)
@@ -379,15 +430,23 @@ struct TimerDashboard: View {
         }
     }
 
+    private var timersHeader: some View {
+        HStack {
+            Text("Your timers").font(.system(size: 16, weight: .bold))
+            Text("\(timer.running.count) of \(timer.clocks.count) running").foregroundStyle(Theme.muted)
+            Spacer()
+            if timer.running.count > 1 { Button("Pause all") { timer.pauseAll() }.buttonStyle(.link) }
+        }.padding(.horizontal, 22).frame(height: 32).padding(.bottom, 6)
+    }
+
     private var queue: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(timer.clocks.count > 1 ? "Other timers" : "Up next").font(.system(size: 16, weight: .bold))
+                Text("Up next").font(.system(size: 16, weight: .bold))
                 Spacer()
                 if let block = focus.block {
                     Button(block.pausedAt == nil ? "Focus block" : "Focus paused") { ui.route = .block }.buttonStyle(.link)
                 }
-                if timer.running.count > 1 { Button("Pause all") { timer.pauseAll() }.buttonStyle(.link) }
             }.padding(.horizontal, 24).frame(height: 48)
             ScrollView {
                 VStack(spacing: 0) {
@@ -412,14 +471,6 @@ struct TimerDashboard: View {
                     if activity.nudge != .none, let since = activity.untrackedSince {
                         Button("Track from \(since.formatted(date: .omitted, time: .shortened))…") { ui.compose(since: since) }
                             .buttonStyle(ChipButtonStyle()).padding(6)
-                    }
-                    ForEach(timer.clocks.filter { $0.id != timer.selectedID }) { item in
-                        ClockRow(item: item)
-                        Divider()
-                    }.padding(.horizontal, 22)
-                    if timer.clocks.count > 1 {
-                        CapsLabel("Up next").frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 22).padding(.top, 24)
                     }
                     ForEach(timer.saved, id: \.self) { draft in
                         Button { ui.compose(draft) } label: {
@@ -530,6 +581,47 @@ struct TimerDashboard: View {
                     .foregroundStyle(conflict > 0 ? Color(red: 0.65, green: 0.29, blue: 0.04) : Theme.navy)
             }.buttonStyle(.plain)
         }.padding(.horizontal, 22).frame(height: 46)
+    }
+}
+
+/// A timer that isn't the main one, sitting right under it on the Timers page.
+struct TimerCard: View {
+    let item: WorkClock
+    @Environment(TimerStore.self) private var timer
+    @Environment(Clock.self) private var clock
+    @Environment(WidgetUI.self) private var ui
+
+    var body: some View {
+        let running = item.session.isRunning
+        HStack(spacing: 8) {
+            Button { timer.select(item.id) } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.title).font(.system(size: 14, weight: .bold))
+                        HStack(spacing: 5) {
+                            Circle().fill(running ? Theme.mint : Theme.muted).frame(width: 7, height: 7)
+                            Text([item.draft.client?.name, item.status(timer)].compactMap { $0 }.joined(separator: "  ·  "))
+                                .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Text(item.elapsed(clock.now)).font(.system(size: 19, weight: .bold).monospacedDigit())
+                        .foregroundStyle(running ? Theme.ink : Theme.muted).fixedSize()
+                }.lineLimit(1).frame(maxHeight: .infinity).contentShape(Rectangle())
+            }.help(item.title + "\n" + item.draft.contextLabel + "\nClick to make this the main timer")
+            CircleIconButton(systemName: running ? "pause.fill" : "play.fill", size: 32, help: running ? "Pause" : "Resume") {
+                if running { timer.setRunning(false, id: item.id) } else { ui.resume(item, timer: timer) }
+            }.disabled(timer.isSaving)
+            CircleIconButton(systemName: "stop.fill", size: 32, help: "Stop and save") {
+                Task { await timer.stopAndSave(item.id) }
+            }.disabled(timer.isSaving)
+            Menu { ClockMenu(item: item) } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Timer actions")
+        }
+        .buttonStyle(.plain).padding(.horizontal, 14).frame(height: 66)
+        .background(running ? Theme.lavender.opacity(0.6) : Theme.cream, in: .rect(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(running ? Theme.navy.opacity(0.18) : Theme.border))
+        .contextMenu { ClockMenu(item: item) }
     }
 }
 
