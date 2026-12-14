@@ -45,7 +45,7 @@ struct ReportsView: View {
                 if reports.busy || tryingSample { ProgressView().progressViewStyle(.linear) }
             }.padding(.horizontal, 26).padding(.vertical, 18)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }.frame(height: min(546, (NSScreen.main?.visibleFrame.height ?? 700) - 145))
+        }.frame(maxHeight: .infinity)
             .background(.white)
     }
 

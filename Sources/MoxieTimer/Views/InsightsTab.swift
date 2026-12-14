@@ -74,7 +74,7 @@ struct InsightsTab: View {
                 }
                 .padding(.bottom, 4)
             }
-            .frame(height: min(470, (NSScreen.main?.visibleFrame.height ?? 755) - 214))
+            .frame(maxHeight: .infinity)
         }
         .padding(16)
         .task(id: range) { await MoxieEntriesCache.shared.refresh(range) }

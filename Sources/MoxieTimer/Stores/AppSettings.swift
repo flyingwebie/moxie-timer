@@ -105,6 +105,16 @@ final class AppSettings {
         didSet { defaults.set(showQuest, forKey: "showQuest") }
     }
     var petEnabled: Bool { didSet { defaults.set(petEnabled, forKey: "petEnabled") } }
+    func chooseCompanion(_ name: String, classic: PetSpecies) {
+        let oldDefault = companion == "Classic" ? PetSpecies(rawValue: petSpecies)?.title : companion
+        if petName == oldDefault || petName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            petName = name == "Classic" ? classic.title : name
+        }
+        if name == "Classic" { petSpecies = classic.rawValue }
+        companion = name
+        petEnabled = true
+    }
+
     var petName: String { didSet { defaults.set(petName, forKey: "petName") } }
     /// PetSpecies raw value.
     var petSpecies: String { didSet { defaults.set(petSpecies, forKey: "petSpecies") } }

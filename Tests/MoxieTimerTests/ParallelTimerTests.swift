@@ -226,6 +226,11 @@ private final class FakeMirror: TimerMirrorService {
                               projectId: nil, taskId: nil, ticketId: nil, clientName: "A", projectName: nil, taskName: nil, ticketName: nil)
     }
 
+    func createStandaloneTime(_ entry: LoggedEntry) async throws -> TimerEvent {
+        calls.append("save:" + (entry.draft.standaloneID ?? "missing"))
+        return TimerEvent(id: "saved", billable: entry.isBillable)
+    }
+
     func timerGet() async throws -> MoxieTimeEntry? {
         if offline { throw URLError(.notConnectedToInternet) }
         return current
@@ -252,6 +257,46 @@ extension ParallelTimerTests {
         live.timer = timer
         timer.begin(EntryDraft(client: makeRef("A")), choice: .parallel, since: Date.now.addingTimeInterval(-90))
         return (timer, live, history)
+    }
+
+    func testOfflineStandaloneTimeWaitsForMCPAndMatchesAnExistingSave() async throws {
+        let history = HistoryStore()
+        let settings = makeSettings(holdForReview: false, configured: false)
+        let timer = TimerStore(settings: settings, history: history)
+        let draft = makeTask(id: "offline", name: "Study").timerDraft
+        timer.begin(draft, choice: .parallel, since: Date.now.addingTimeInterval(-90))
+        await timer.stopAndSave()
+        let held = try XCTUnwrap(history.pending.first)
+        let review = ReviewDay(date: held.start, history: history, timer: timer, settings: settings, now: .now)
+        XCTAssertTrue(review.ready.isEmpty)
+        let remote = FakeMirror()
+        let live = MoxieLiveTimer(skipKeychainForTesting: true, service: remote)
+        timer.live = live
+        let record: [String: Any] = ["id": "existing", "taskId": "offline", "billable": false,
+                                     "timerStart": held.start.formatted(.iso8601), "timerEnd": held.end.formatted(.iso8601)]
+        remote.entries = [try JSONDecoder().decode(MoxieRemoteEntry.self, from: JSONSerialization.data(withJSONObject: record))]
+        let sent = try await timer.send(held)
+        XCTAssertEqual(sent.moxieId, "existing")
+        XCTAssertTrue(remote.calls.isEmpty)
+        XCTAssertTrue(history.pending.isEmpty)
+    }
+
+    func testStandaloneTimerReviewAndSendOnce() async throws {
+        let remote = FakeMirror()
+        let history = HistoryStore()
+        let timer = TimerStore(settings: makeSettings(configured: false), history: history)
+        let live = MoxieLiveTimer(skipKeychainForTesting: true, service: remote)
+        timer.live = live
+        let draft = makeTask(id: "personal", name: "Planning").timerDraft
+        timer.begin(draft, choice: .parallel, since: Date.now.addingTimeInterval(-120))
+        await timer.stopAndSave()
+        XCTAssertEqual(history.pending.count, 1)
+        XCTAssertFalse(try XCTUnwrap(history.pending.first).isBillable)
+        let result = await timer.sendPending()
+        XCTAssertEqual(result.sent, 1)
+        XCTAssertEqual(history.entries.first?.moxieId, "saved")
+        _ = await timer.sendPending()
+        XCTAssertEqual(remote.calls, ["save:personal"])
     }
 
     func testRemotePauseAndStopAffectOnlyMirrorOwner() async throws {

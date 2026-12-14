@@ -83,7 +83,7 @@ struct NewClockView: View {
                         }
                     }
                 }.padding(.horizontal, 2)
-            }.frame(height: resume != nil ? 220 : (timer.running.isEmpty ? 313 : 404))
+            }.frame(maxHeight: .infinity)
             HStack {
                 if resume == nil {
                     Button("Save for later") { timer.saveForLater(draft); ui.home() }.buttonStyle(ChipButtonStyle())

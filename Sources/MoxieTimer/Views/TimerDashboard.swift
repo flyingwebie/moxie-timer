@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension EntryDraft {
-    var contextLabel: String { [client?.name, project?.name].compactMap { $0 }.joined(separator: "  /  ") }
+    var contextLabel: String { standaloneID != nil ? "Standalone task" : [client?.name, project?.name].compactMap { $0 }.joined(separator: "  /  ") }
 }
 
 extension WorkClock {
@@ -82,7 +82,7 @@ struct PetPortrait: View {
         ZStack {
             if let image = Self.images[name] {
                 Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
-                if preview == nil, size > 70, settings.petAccessory != "auto" {
+                if preview == nil, size > 70 {
                     if pet.accessory == .halo {
                         Ellipse().stroke(.yellow, lineWidth: size * 0.033)
                             .frame(width: size * 0.53, height: size * 0.12).offset(y: -size * 0.47)
@@ -227,52 +227,22 @@ struct ExpandedCard: View {
 
     @Environment(ReportStore.self) private var reports
     @Environment(Clock.self) private var clock
-    private var showNavigation: Bool { ui.route == nil || [.tasks, .review, .reports].contains(ui.route) }
-
-    private var width: CGFloat {
-        switch ui.route {
-        case .settings, .review, .reports: return min(984, (NSScreen.main?.visibleFrame.width ?? 1040) - 48)
-        case .tasks, .addTask, .classicPet, .addEntry: return 540
-        case nil where [.focus, .recent, .insights].contains(ui.tab): return 540
-        default: return 440
-        }
-    }
+    private var showNavigation: Bool { ui.route == nil || [.tasks, .review, .reports, .settings].contains(ui.route) }
 
     var body: some View {
+        let size = ui.expandedSize
         VStack(spacing: 0) {
             if showNavigation { header }
-            switch ui.route {
-            case .reports: ReportsView()
-            case .settings: SettingsView()
-            case .review: ReviewView()
-            case .tasks: TaskListView()
-            case .capture: NewClockView(draft: ui.newDraft, since: ui.startAt, resume: ui.resumeID).id(ui.resumeID)
-            case .addTask: CaptureView()
-            case .addEntry: ScrollView { ManualEntryView() }.frame(height: 580)
-            case .details:
-                ScrollView {
-                    VStack(alignment: .leading) {
-                        Button { ui.home() } label: { Label("Timer details", systemImage: "chevron.left").font(.headline) }
-                            .buttonStyle(.plain).padding([.top, .horizontal])
-                        TimerTab().id(timer.selectedID)
-                    }
-                }.frame(height: 548)
-            case .classicPet:
-                Button("‹  Companions") { ui.home(.pet) }.buttonStyle(.link).padding()
-                PetTab()
-            case .block: FocusDashboard()
-            case nil:
-                switch ui.tab {
-                case .timer: TimerDashboard()
-                case .focus: FocusTab()
-                case .recent: RecentTab()
-                case .insights: InsightsTab()
-                case .pet: CompanionDashboard()
+            if size.width < 860 || size.height < 550 {
+                ScrollView([.horizontal, .vertical]) {
+                    page.frame(width: max(860, size.width), height: max(550, size.height) - (showNavigation ? 95 : 0))
                 }
+            } else {
+                page.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             if showNavigation { dock }
         }
-        .frame(width: width).foregroundStyle(Theme.ink).tint(Theme.navy)
+        .frame(width: size.width, height: size.height).foregroundStyle(Theme.ink).tint(Theme.navy)
         .background(.white).clipShape(.rect(cornerRadius: 22))
         .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Theme.border))
         .shadow(color: .black.opacity(0.16), radius: 13, y: 6)
@@ -280,33 +250,78 @@ struct ExpandedCard: View {
         .onChange(of: focus.block == nil) { _, ended in if ended && ui.route == .block { ui.home() } }
     }
 
+    @ViewBuilder private var page: some View {
+        switch ui.route {
+        case .reports: ReportsView()
+        case .settings: SettingsView()
+        case .review: ReviewView()
+        case .tasks: TaskWorkspace()
+        case .capture:
+            NewClockView(draft: ui.newDraft, since: ui.startAt, resume: ui.resumeID)
+                .id(ui.resumeID).frame(maxWidth: 740)
+        case .addTask: ScrollView { CaptureView().frame(maxWidth: 740) }
+        case .addEntry: ScrollView { ManualEntryView().frame(maxWidth: 740) }
+        case .details:
+            ScrollView {
+                VStack(alignment: .leading) {
+                    Button { ui.home() } label: { Label("Timer details", systemImage: "chevron.left").font(.headline) }
+                        .buttonStyle(.plain).padding([.top, .horizontal])
+                    TimerTab().id(timer.selectedID)
+                }.frame(maxWidth: 740)
+            }
+        case .block: ScrollView { FocusDashboard().frame(maxWidth: 740) }
+        case nil:
+            switch ui.tab {
+            case .timer: TimerDashboard()
+            case .focus: TaskWorkspace()
+            case .recent: RecentTab()
+            case .insights: InsightsTab()
+            case .pet: CompanionDashboard()
+            }
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 9) {
             HStack(spacing: 0) {
-                segment("Timers", selected: ui.route == nil && ui.tab == .timer) { ui.home() }
-                segment("Tasks", selected: ui.route == .tasks) { ui.route = .tasks }
-                segment("Today", selected: ui.route == .review) { ui.reviewDate = .now; ui.route = .review }
-                segment("Insights", selected: ui.route == nil && ui.tab == .insights) { ui.home(.insights) }
-                segment("Reports", selected: ui.route == .reports) { ui.route = .reports }
+                segment("Timers", icon: "timer", selected: ui.route == nil && ui.tab == .timer) { ui.home() }
+                segment("Tasks", icon: "checklist", selected: ui.showingTasks) {
+                    ui.route = .tasks
+                }
+                segment("Today", icon: "calendar", selected: ui.route == .review) { ui.reviewDate = .now; ui.route = .review }
+                segment("History", icon: "clock.arrow.circlepath", selected: ui.route == nil && ui.tab == .recent) { ui.home(.recent) }
+                segment("Insights", icon: "chart.bar.xaxis", selected: ui.route == nil && ui.tab == .insights) { ui.home(.insights) }
+                segment("Reports", icon: "doc.text", selected: ui.route == .reports) { ui.route = .reports }
                     .overlay(alignment: .topTrailing) {
                         if reports.attention > 0 || !reports.reminders(at: clock.now, onlyDue: true).isEmpty {
                             Circle().fill(Theme.coral).frame(width: 7, height: 7).allowsHitTesting(false)
                         }
                     }
-            }.padding(3).frame(maxWidth: 536).background(Theme.pill, in: .rect(cornerRadius: 10))
-            WindowDragArea().frame(minWidth: 8, maxWidth: .infinity).frame(height: 32).layoutPriority(-1)
-            Button { ui.collapse() } label: { Image(systemName: "chevron.up").frame(width: 22, height: 30) }.help("Collapse")
-        }.buttonStyle(.plain).padding(.horizontal, 16).frame(height: 52).background(WindowDragArea())
+            }.padding(3).frame(maxWidth: 748).background(Theme.pill, in: .rect(cornerRadius: 10))
+            WindowDragArea().frame(minWidth: 36, maxWidth: .infinity).frame(height: 36).layoutPriority(-1)
+            Button { ui.route = .settings } label: {
+                Label("Settings", systemImage: "gearshape")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 14).frame(height: 36)
+                    .foregroundStyle(ui.route == .settings ? .white : Theme.navy)
+                    .background(ui.route == .settings ? Theme.navy : Theme.cream, in: .rect(cornerRadius: 10))
+                    .contentShape(Rectangle())
+            }.help("Settings").keyboardShortcut(",", modifiers: .command)
+            Button { ui.collapse() } label: {
+                Image(systemName: "chevron.up").frame(width: 36, height: 36).contentShape(Rectangle())
+            }.help("Collapse")
+        }.buttonStyle(.plain).padding(.horizontal, 16).frame(height: 52)
     }
 
     private var dock: some View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 13) {
-                link("Focus", "scope", .focus)
-                link("History", "clock.arrow.circlepath", .recent)
-                link("Pets", "pawprint", .pet)
-                Button { ui.route = .settings } label: { Label("Settings", systemImage: "gearshape") }
+                Button { ui.home(.pet) } label: {
+                    Label("Pets", systemImage: "pawprint")
+                        .foregroundStyle(ui.route == nil && ui.tab == .pet ? Theme.navy : Theme.muted)
+                        .padding(.horizontal, 5).frame(height: 36).contentShape(Rectangle())
+                }
                 Spacer(minLength: 0)
                 if calls.inCall { Button { calls.toggle() } label: { Image(systemName: "phone.fill") }.help("End call mode") }
                 SoundMenu()
@@ -315,22 +330,20 @@ struct ExpandedCard: View {
         }
     }
 
-    private func link(_ title: String, _ symbol: String, _ tab: WidgetUI.Tab) -> some View {
-        Button {
-            if tab == .focus, let id = focus.block?.ownerID { timer.select(id) }
-            ui.home(tab)
-        } label: {
-            Label(title, systemImage: symbol).foregroundStyle(ui.route == nil && ui.tab == tab ? Theme.navy : Theme.muted)
-        }
-    }
-
-    private func segment(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func segment(_ title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 12, weight: selected ? .bold : .medium))
-                .frame(maxWidth: .infinity).frame(height: 25)
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(selected ? Theme.navy : Theme.muted)
+                    .accessibilityHidden(true)
+                Text(title).font(.system(size: 12, weight: selected ? .bold : .medium))
+            }
+                .lineLimit(1).frame(maxWidth: .infinity).frame(height: 30)
                 .foregroundStyle(selected ? Theme.ink : Theme.muted)
                 .background(selected ? Color.white : .clear, in: .rect(cornerRadius: 7)).contentShape(Rectangle())
         }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -347,12 +360,27 @@ struct TimerDashboard: View {
     @Environment(PetStore.self) private var pet
 
     var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            ScrollView {
+                VStack(spacing: 0) {
+                    if let item = timer.selected { hero(item) } else { empty }
+                    Button { ui.compose() } label: {
+                        Label("New timer", systemImage: "plus").frame(maxWidth: .infinity)
+                    }.buttonStyle(PrimaryButtonStyle()).padding(.horizontal, 16).padding(.vertical, 14)
+                    footer
+                    if settings.petEnabled && settings.showQuest {
+                        QuestProgress(compact: false).padding(18)
+                            .background(Theme.cream, in: .rect(cornerRadius: 16)).padding(16)
+                    }
+                }
+            }.frame(width: min(474, max(440, ui.expandedSize.width * 0.5))).padding(.top, 8)
+            Divider()
+            queue
+        }
+    }
+
+    private var queue: some View {
         VStack(spacing: 0) {
-            if let item = timer.selected {
-                hero(item)
-            } else {
-                empty
-            }
             HStack {
                 Text(timer.clocks.count > 1 ? "Other timers" : "Up next").font(.system(size: 16, weight: .bold))
                 Spacer()
@@ -389,29 +417,36 @@ struct TimerDashboard: View {
                         ClockRow(item: item)
                         Divider()
                     }.padding(.horizontal, 22)
-                    if timer.clocks.count < 2 {
-                        if let draft = timer.saved.first {
-                            Button("Start \(draft.title)") { ui.compose(draft) }.buttonStyle(ChipButtonStyle()).padding(.top, 4)
-                        }
-                        if settings.petEnabled && settings.showQuest {
-                            QuestProgress(compact: true).padding(.horizontal, 20).padding(.vertical, 8)
-                        }
-                        if !settings.isConfigured {
-                            Button("Connect to Moxie for clients and billing") { ui.settingsPage = "Moxie account"; ui.route = .settings }
-                                .buttonStyle(.link).padding(5)
-                        }
+                    if timer.clocks.count > 1 {
+                        CapsLabel("Up next").frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 22).padding(.top, 24)
+                    }
+                    ForEach(timer.saved, id: \.self) { draft in
+                        Button { ui.compose(draft) } label: {
+                            HStack {
+                                Image(systemName: "play.circle").foregroundStyle(Theme.navy)
+                                Text(draft.title).lineLimit(1)
+                                Spacer()
+                                Text(draft.contextLabel).lineLimit(1).foregroundStyle(Theme.muted)
+                            }.padding(14).background(Theme.cream, in: .rect(cornerRadius: 10))
+                        }.buttonStyle(.plain).padding(.horizontal, 20).padding(.top, 8)
+                    }
+                    if timer.saved.isEmpty {
+                        Button { ui.route = .tasks } label: {
+                            HStack {
+                                Label("Choose a task", systemImage: "checklist")
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                            }.padding(16).foregroundStyle(Theme.navy)
+                                .background(Theme.cream, in: .rect(cornerRadius: 12))
+                        }.buttonStyle(.plain).padding(.horizontal, 20).padding(.vertical, 12)
+                    }
+                    if !settings.isConfigured {
+                        Button("Connect to Moxie for clients and billing") { ui.settingsPage = "Moxie account"; ui.route = .settings }
+                            .buttonStyle(.link).padding(8)
                     }
                 }
-            }.frame(height: 143)
-            Button { ui.compose() } label: {
-                Label("New timer", systemImage: "plus").font(.system(size: 14, weight: .semibold))
-                    .frame(maxWidth: .infinity).frame(height: 38).foregroundStyle(Theme.navy)
-                    .background(Theme.cream, in: .rect(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.navy.opacity(0.2)))
             }
-            .buttonStyle(.plain).padding(.horizontal, 18).padding(.vertical, 14)
-            Divider()
-            footer
         }
     }
 

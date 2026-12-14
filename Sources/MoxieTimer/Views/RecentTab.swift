@@ -162,7 +162,7 @@ struct RecentTab: View {
                         }
                     }
                 }
-                .frame(height: min(245, max(110, (NSScreen.main?.visibleFrame.height ?? 800) - 528)))
+                .frame(maxHeight: .infinity)
             }
 
             if let remoteActionError {

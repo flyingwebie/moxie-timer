@@ -2,6 +2,7 @@ import AppKit
 import Observation
 
 @MainActor protocol TimerMirrorService: AnyObject {
+    func createStandaloneTime(_ entry: LoggedEntry) async throws -> TimerEvent
     func timerGet() async throws -> MoxieTimeEntry?
     func timerStart(_ draft: EntryDraft) async throws -> MoxieTimeEntry?
     func timerPause() async throws

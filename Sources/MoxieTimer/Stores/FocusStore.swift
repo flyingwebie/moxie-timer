@@ -211,6 +211,7 @@ final class FocusStore {
         guard await saveRunningTimeBeforeSwitching() else { return }
         var draft = timer.draft
         draft.client = task.clientRef
+        if task.isStandalone { draft.isBillable = false }
         draft.notes = ""
         if let ticketId = task.sourceTicketId {
             // Tickets have no project: reuse the last project logged for this client (changeable in Timer/Review).

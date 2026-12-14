@@ -47,6 +47,16 @@ final class PanelController {
             if NSScreen.screens.contains(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(point) }) { anchor = point }
         }
 
+        updateDisplaySize()
+        displayObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateDisplaySize()
+                self?.layout()
+            }
+        }
+
         let root = WidgetRoot { [weak self] size in self?.resize(to: size) }
             .environment(model.settings)
             .environment(model.history)
@@ -89,6 +99,20 @@ final class PanelController {
     }
 
     private var outsideClickMonitor: Any?
+    private var displayObserver: NSObjectProtocol?
+
+    deinit {
+        if let displayObserver { NotificationCenter.default.removeObserver(displayObserver) }
+        if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
+    }
+
+    private var anchorScreen: NSScreen? {
+        NSScreen.screens.first { $0.frame.contains(NSPoint(x: anchor.x - 1, y: anchor.y - 1)) } ?? NSScreen.main
+    }
+
+    private func updateDisplaySize() {
+        if let screen = anchorScreen { model.ui.displaySize = screen.visibleFrame.size }
+    }
 
     private func handleOutsideClick() {
         guard model.settings.closeOnOutsideClick, model.ui.expanded, panel.isVisible,
@@ -116,6 +140,7 @@ final class PanelController {
 
     func resetPosition() {
         anchor = Self.defaultAnchor()
+        updateDisplaySize()
         UserDefaults.standard.removeObject(forKey: anchorKey)
         layout()
     }
@@ -133,8 +158,7 @@ final class PanelController {
             width: contentSize.width,
             height: contentSize.height
         )
-        let screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x: anchor.x - 1, y: anchor.y - 1)) } ?? NSScreen.main
-        if let visible = screen?.visibleFrame {
+        if let visible = anchorScreen?.visibleFrame {
             frame.origin.x = min(max(frame.minX, visible.minX), visible.maxX - frame.width)
             frame.origin.y = min(max(frame.minY, visible.minY), visible.maxY - frame.height)
         }
@@ -143,6 +167,7 @@ final class PanelController {
 
     private func userMovedPanel() {
         anchor = NSPoint(x: panel.frame.maxX, y: panel.frame.maxY)
+        updateDisplaySize()
         UserDefaults.standard.set(NSStringFromPoint(anchor), forKey: anchorKey)
         layout()
     }

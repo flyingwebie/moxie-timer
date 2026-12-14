@@ -71,34 +71,33 @@ struct SettingsView: View {
     @State private var rateDraft = EntryDraft()
     private let panels = ["General","Timers & billing","Focus & breaks","Reminders","Companions","Voice & phrases","Moxie account","Local data"]
     private let icons = ["slider.horizontal.3","clock","scope","bell","pawprint","waveform","cloud","externaldrive"]
-    private let keywords = ["login window updates AI","rates currency projects mirror switch pause","duration idle timer","work hours schedule distractions calls review","pets quest wardrobe personality","mute prompt audio speech models quiet","login key email sync","history backups restore"]
+    private let keywords = ["login window updates AI","rates currency projects mirror switch pause","duration idle timer","work hours schedule distractions calls review","pets quest wardrobe personality classic " + PetPortrait.names.joined(separator: " "),"mute prompt audio speech models quiet","login key email sync","history backups restore"]
 
     var body: some View {
         @Bindable var settings = settings
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    CircleIconButton(systemName: "xmark", size: 25, help: "Back to timers") { ui.home() }
-                    WindowDragArea().frame(maxWidth: .infinity).frame(height: 28)
-                }
                 Text("Settings").font(.title.bold()).padding(.top, 12)
                 TextField("Search", text: $search).textFieldStyle(.roundedBorder).padding(.bottom, 8)
-                ForEach(panels.indices, id: \.self) { i in
-                    if search.isEmpty || (panels[i] + keywords[i]).localizedCaseInsensitiveContains(search) {
-                        let selected = panels[i] == ui.settingsPage
-                        Button { ui.settingsPage = panels[i]; managing = false } label: {
-                            HStack {
-                                Image(systemName: icons[i]).frame(width: 19)
-                                Text(panels[i]).fontWeight(.medium)
-                                Spacer()
-                            }.padding(.horizontal, 12).frame(height: 37)
-                            .foregroundStyle(selected ? .white : Theme.ink)
-                            .background(selected ? Theme.navy : .clear, in: .rect(cornerRadius: 9))
-                            .contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(panels.indices, id: \.self) { i in
+                            if search.isEmpty || (panels[i] + keywords[i]).localizedCaseInsensitiveContains(search) {
+                                let selected = panels[i] == ui.settingsPage
+                                Button { ui.settingsPage = panels[i]; managing = false } label: {
+                                    HStack {
+                                        Image(systemName: icons[i]).frame(width: 19)
+                                        Text(panels[i]).fontWeight(.medium)
+                                        Spacer()
+                                    }.padding(.horizontal, 12).frame(height: 37)
+                                    .foregroundStyle(selected ? .white : Theme.ink)
+                                    .background(selected ? Theme.navy : .clear, in: .rect(cornerRadius: 9))
+                                    .contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                            }
+                        }
                     }
                 }
-                Spacer()
                 Divider()
                 Text(live.isActive ? "●  Moxie connected" : settings.isConfigured ? "●  API configured" : "●  Local mode")
                     .foregroundStyle(Theme.mint).padding(.vertical, 12)
@@ -131,9 +130,6 @@ struct SettingsView: View {
                             DistractionSettingsSection()
                             CallSettingsSection()
                         case "Companions":
-                            Toggle("Show companion", isOn: $settings.petEnabled)
-                            Toggle("Show daily quest", isOn: $settings.showQuest)
-                            Button("Open collection") { ui.home(.pet) }.buttonStyle(PrimaryButtonStyle())
                             PetSettingsSection()
                         case "Voice & phrases": PromptSettings()
                         case "Moxie account": AccountSettings()
@@ -154,7 +150,7 @@ struct SettingsView: View {
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(3)
                 }.id(ui.settingsPage)
             }.padding(30)
-        }.frame(height: 566)
+        }.frame(maxHeight: .infinity)
         .onChange(of: settings.prompts) { voice.cancelIfSuppressed() }
     }
 
