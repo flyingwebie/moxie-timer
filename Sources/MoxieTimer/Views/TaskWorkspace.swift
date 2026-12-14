@@ -75,13 +75,30 @@ private struct StandalonePane: View {
                 Label("Standalone tasks", systemImage: "checkmark.circle").font(.headline)
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
-                else if live.isConnected {
+                else if live.isConnected && live.hasAccountAccess {
                     Button { Task { await refresh() } } label: { Image(systemName: "arrow.clockwise") }
                         .buttonStyle(.plain).help("Refresh my standalone tasks")
                 }
             }
             Text("Assigned to you · Visible in your workspace").font(.caption).foregroundStyle(Theme.muted)
-            if !live.isConnected || user == nil {
+            if live.needsReconnect {
+                Text("Moxie needs your permission to look up your workspace user. Reconnect and allow account access (read only).")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                Button(live.isConnecting ? "Waiting for the browser…" : "Reconnect Moxie MCP") {
+                    Task {
+                        await live.connect()
+                        error = live.lastError
+                    }
+                }.buttonStyle(ChipButtonStyle()).disabled(live.isConnecting)
+            } else if live.isConnected && user == nil {
+                // Signed in: what's missing (if anything) is the workspace email, not the connection.
+                if !busy {
+                    Button("Open Moxie account settings") {
+                        ui.settingsPage = "Moxie account"
+                        ui.route = .settings
+                    }.buttonStyle(ChipButtonStyle())
+                }
+            } else if !live.isConnected {
                 Button("Connect Moxie MCP") {
                     ui.settingsPage = "Moxie account"
                     ui.route = .settings
@@ -127,8 +144,8 @@ private struct StandalonePane: View {
                 .font(.caption).foregroundStyle(Theme.muted)
         }
         .padding(16).frame(maxHeight: .infinity, alignment: .top)
-        .task(id: live.isConnected) {
-            if live.isConnected { await refresh() }
+        .task(id: live.isConnected && live.hasAccountAccess) {
+            if live.isConnected && live.hasAccountAccess { await refresh() }
             else { user = nil; tasks = []; remote = [:] }
         }
         .onChange(of: inbox.justAdded) { _, added in

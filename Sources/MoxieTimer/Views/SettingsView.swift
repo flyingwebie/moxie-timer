@@ -164,6 +164,17 @@ struct LiveTimerSettingsSection: View {
                     Button("Disconnect") { live.disconnect() }
                         .buttonStyle(ChipButtonStyle())
                 }
+                if live.needsReconnect {
+                    Text("Standalone tasks and client reports need one more permission. Reconnect and allow account access (read only).")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(live.isConnecting ? "Waiting for the browser…" : "Reconnect Moxie MCP") {
+                        Task { await live.connect() }
+                    }
+                    .buttonStyle(ChipButtonStyle())
+                    .disabled(live.isConnecting)
+                }
             } else {
                 Button {
                     Task { await live.connect() }

@@ -11,6 +11,14 @@ final class MCPAuth {
         var accessToken: String
         var refreshToken: String?
         var expiresAt: Date
+        /// What Moxie granted. Nil for sign-ins saved before the app recorded it (those lack `account:read`).
+        var scope: String?
+
+        /// Needed to look up workspace users, the account and the dashboard feeds.
+        var canReadAccount: Bool {
+            let granted = scope?.split(separator: " ") ?? []
+            return granted.contains("account:read") || granted.contains("account:write")
+        }
     }
 
     enum AuthError: LocalizedError {
@@ -31,13 +39,18 @@ final class MCPAuth {
     /// Fallbacks match Moxie's published metadata; discovery runs first and wins.
     private static let defaultIssuer = URL(string: "https://auth.withmoxie.com")!
     /// Only what the widget uses. The consent screen can narrow it further.
-    static let scopes = "clients:read projects:read tasks:read tasks:write time:read time:write tickets:read tickets:write search:read"
+    static let scopes = "clients:read projects:read tasks:read tasks:write time:read time:write tickets:read tickets:write search:read account:read"
     /// Fixed so the registered redirect URI stays valid between launches.
     private static let port: UInt16 = 47_823
     private static var redirectURI: String { "http://127.0.0.1:\(port)/callback" }
 
     private let tokensAccount = "mcpTokens"
     private let clientIdKey = "mcpClientId"
+    /// The scopes the saved client was registered with; a client can't ask for more than that.
+    private let clientScopesKey = "mcpClientScopes"
+    /// Registered but not signed in yet. Saved only after sign-in, because the current refresh token
+    /// still belongs to the previous client if the user cancels.
+    private var pendingClientId: String?
     private var tokens: Tokens?
     private var refreshing: Task<Tokens, Error>?
     /// Test seam: when true, never touches the Keychain (same reasoning as `AppSettings.skipKeychain`).
@@ -50,6 +63,7 @@ final class MCPAuth {
     }
 
     var isSignedIn: Bool { tokens != nil }
+    var canReadAccount: Bool { tokens?.canReadAccount ?? false }
 
     func signOut() {
         if let token = tokens?.refreshToken ?? tokens?.accessToken {
@@ -75,7 +89,7 @@ final class MCPAuth {
                 "refresh_token": refresh,
                 "client_id": try await self.clientId(metadata),
                 "resource": Self.resource.absoluteString,
-            ], keepRefresh: refresh)
+            ], keepRefresh: refresh, defaultScope: current.scope)
         }
         refreshing = task
         defer { refreshing = nil }
@@ -92,7 +106,7 @@ final class MCPAuth {
 
     func signIn() async throws {
         let metadata = try await metadata()
-        let clientId = try await clientId(metadata)
+        let clientId = try await signInClientId(metadata)
         let verifier = Self.randomString(48)
         let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64URL
         let state = Self.randomString(24)
@@ -129,7 +143,9 @@ final class MCPAuth {
             "client_id": clientId,
             "code_verifier": verifier,
             "resource": Self.resource.absoluteString,
-        ], keepRefresh: nil)
+        ], keepRefresh: nil, defaultScope: Self.scopes)
+        saveClient(clientId)
+        pendingClientId = nil
     }
 
     // MARK: OAuth plumbing
@@ -163,9 +179,31 @@ final class MCPAuth {
         }
     }
 
-    /// Registers this app once (RFC 7591) and remembers the client id.
+    /// The client the current tokens belong to.
     private func clientId(_ metadata: Metadata) async throws -> String {
         if let saved = UserDefaults.standard.string(forKey: clientIdKey) { return saved }
+        let id = try await register(metadata)
+        saveClient(id)
+        return id
+    }
+
+    /// The client for a new sign-in: registers again when the app now needs other scopes.
+    private func signInClientId(_ metadata: Metadata) async throws -> String {
+        if let saved = UserDefaults.standard.string(forKey: clientIdKey),
+           UserDefaults.standard.string(forKey: clientScopesKey) == Self.scopes { return saved }
+        if let pendingClientId { return pendingClientId }
+        let id = try await register(metadata)
+        pendingClientId = id
+        return id
+    }
+
+    private func saveClient(_ id: String) {
+        UserDefaults.standard.set(id, forKey: clientIdKey)
+        UserDefaults.standard.set(Self.scopes, forKey: clientScopesKey)
+    }
+
+    /// Registers this app with Moxie (RFC 7591).
+    private func register(_ metadata: Metadata) async throws -> String {
         guard let endpoint = metadata.registrationEndpoint else { throw AuthError.server("Moxie doesn't allow app registration.") }
         let body: [String: Any] = [
             "client_name": "Moxie Timer (macOS widget)",
@@ -185,11 +223,11 @@ final class MCPAuth {
               let registered = try? Self.decoder.decode(Registered.self, from: data) else {
             throw AuthError.server("app registration was refused (\(String(decoding: data, as: UTF8.self).prefix(200))).")
         }
-        UserDefaults.standard.set(registered.clientId, forKey: clientIdKey)
         return registered.clientId
     }
 
-    private func exchange(_ metadata: Metadata, _ form: [String: String], keepRefresh: String?) async throws -> Tokens {
+    private func exchange(_ metadata: Metadata, _ form: [String: String], keepRefresh: String?,
+                          defaultScope: String?) async throws -> Tokens {
         var request = URLRequest(url: metadata.tokenEndpoint)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -200,18 +238,23 @@ final class MCPAuth {
             let accessToken: String
             let refreshToken: String?
             let expiresIn: Double?
+            let scope: String?
         }
         guard (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) == true,
               let reply = try? Self.decoder.decode(TokenResponse.self, from: data) else {
             if (response as? HTTPURLResponse)?.statusCode == 400 || (response as? HTTPURLResponse)?.statusCode == 401,
                String(decoding: data, as: UTF8.self).contains("invalid_client") {
                 // The registration was dropped on Moxie's side: register again next time.
-                UserDefaults.standard.removeObject(forKey: clientIdKey)
+                if form["client_id"] == pendingClientId { pendingClientId = nil }
+                if form["client_id"] == UserDefaults.standard.string(forKey: clientIdKey) {
+                    UserDefaults.standard.removeObject(forKey: clientIdKey)
+                }
             }
             throw AuthError.server(String(decoding: data, as: UTF8.self).prefix(200).description)
         }
         let fresh = Tokens(accessToken: reply.accessToken, refreshToken: reply.refreshToken ?? keepRefresh,
-                           expiresAt: Date.now.addingTimeInterval(reply.expiresIn ?? 900))
+                           expiresAt: Date.now.addingTimeInterval(reply.expiresIn ?? 900),
+                           scope: reply.scope ?? defaultScope)
         tokens = fresh
         if let json = try? JSONEncoder().encode(fresh) { Keychain.set(String(decoding: json, as: UTF8.self), for: tokensAccount) }
         return fresh

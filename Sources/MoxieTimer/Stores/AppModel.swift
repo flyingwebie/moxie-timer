@@ -133,7 +133,7 @@ final class AppModel {
         timer.live = live
         live.timer = timer
         let live = live, history = history, timer = timer
-        reports = ReportStore(source: live.mcp, connected: { live.isConnected }, localPending: { plan, cycle in
+        reports = ReportStore(source: live.mcp, connected: { live.isConnected && live.hasAccountAccess }, localPending: { plan, cycle in
             (history.pending + timer.openEntries(at: .now)).filter {
                 $0.draft.client?.id == plan.id && plan.includes($0.draft.project?.id) &&
                     $0.start < cycle.end && cycle.start < $0.end

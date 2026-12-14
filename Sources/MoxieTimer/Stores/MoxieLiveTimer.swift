@@ -19,6 +19,9 @@ extension MoxieMCP: TimerMirrorService {}
 final class MoxieLiveTimer {
     private(set) var isConnected: Bool
     private(set) var isConnecting = false
+    /// False for sign-ins without `account:read`: the timer works, standalone tasks and reports don't.
+    private(set) var hasAccountAccess: Bool
+    var needsReconnect: Bool { isConnected && !hasAccountAccess }
     var lastError: String?
     /// Short status for Settings ("Live timer in sync · 13:05").
     private(set) var lastSync: Date?
@@ -63,6 +66,7 @@ final class MoxieLiveTimer {
         transport = service
         auth = MCPAuth(skipKeychainForTesting: skipKeychainForTesting)
         isConnected = service != nil || auth.isSignedIn
+        hasAccountAccess = service != nil || auth.canReadAccount
         enabled = UserDefaults.standard.object(forKey: "mcpLiveTimer") as? Bool ?? true
         remoteActive = UserDefaults.standard.bool(forKey: "mcpRemoteActive")
         let poller = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
@@ -84,19 +88,24 @@ final class MoxieLiveTimer {
         lastError = nil
         do {
             try await auth.signIn()
+            mcp.resetSession()
             isConnected = true
+            hasAccountAccess = auth.canReadAccount
             _ = try await service.timerGet()  // proves the token works end to end
             lastSync = .now
             poll()
         } catch {
             isConnected = auth.isSignedIn
+            hasAccountAccess = auth.canReadAccount
             lastError = error.localizedDescription
         }
     }
 
     func disconnect() {
         auth.signOut()
+        mcp.resetSession()
         isConnected = false
+        hasAccountAccess = false
         remoteActive = false
         lastSync = nil
     }

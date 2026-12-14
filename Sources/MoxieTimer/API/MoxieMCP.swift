@@ -59,6 +59,9 @@ final class MoxieMCP {
 
     init(auth: MCPAuth) { self.auth = auth }
 
+    /// A session keeps the permissions it was opened with, so start a new one after signing in again.
+    func resetSession() { sessionId = nil }
+
     // MARK: Timer & time entries
 
     /// The running (or paused) timer in Moxie, if any.
