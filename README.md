@@ -29,8 +29,8 @@ Press **⌃⌥Space** to start a timer from any app. Enter a task or just press 
 A quick timer stays local until you assign a client and send it. Use **Tasks** to create a task in Moxie.
 
 - ⏱ **Multiple timers** run across projects and survive quitting. Choose **Switch** to pause the current one,
-  **Run both timers** for parallel work, or **Pause all others** when several are active. Click the count in
-  the pill to choose which timer to see. Mark exports and other unattended work as **Background** so you
+  **Run both timers** for parallel work, or **Pause all others** when several are active. The pill lists
+  your other timers under the main one; click one to make it the main timer. Mark exports and other unattended work as **Background** so you
   can still get a reminder when you start working on something else.
 - 🎯 **Focus mode:** type a task, link it to a client and project, press Enter and you're focused. One task at a
   time, a tiny first step, adaptive focus blocks and real breaks.
