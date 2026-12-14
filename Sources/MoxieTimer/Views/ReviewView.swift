@@ -9,13 +9,17 @@ struct ReviewDay {
     let originals: [LoggedEntry]
 
     var held: [LoggedEntry] { entries.filter(\.isPending) }
-    var ready: [LoggedEntry] { held.filter { $0.editable && $0.hasCategory } }
+    let mcpConnected: Bool
+    var ready: [LoggedEntry] {
+        held.filter { $0.editable && $0.hasCategory && ($0.draft.standaloneID == nil || mcpConnected) }
+    }
     var canReview: Bool {
         conflicts.isEmpty && held.allSatisfy { $0.editable && (!$0.isBillable || $0.hasCategory) }
     }
 
     @MainActor init(date: Date, history: HistoryStore, timer: TimerStore, settings: AppSettings, now: Date) {
         let window = Calendar.current.dateInterval(of: .day, for: date)!
+        mcpConnected = timer.live?.isConnected == true
         day = window
         let sentIDs = Set(history.entries.compactMap(\.moxieId))
         let remote = timer.live?.isActive == true ? MoxieEntriesCache.shared.reconciled(in: window, knownMoxieIds: sentIDs) : []
@@ -114,7 +118,7 @@ struct ReviewView: View {
                     Text(message).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 }
             }.padding(28).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(Theme.cream)
-        }.frame(height: min(566, (NSScreen.main?.visibleFrame.height ?? 720) - 145))
+        }.frame(maxHeight: .infinity)
         .task(id: data.day) {
             if timer.live?.isActive == true {
                 await MoxieEntriesCache.shared.refresh(data.day, force: true)
@@ -228,7 +232,7 @@ struct ReviewView: View {
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.draft.title).fontWeight(.semibold).lineLimit(1)
-                    Text((item.draft.client?.name ?? "No client") + " · " + exact(item.interval))
+                    Text((item.draft.client?.name ?? (item.draft.standaloneID != nil ? "Standalone" : "No client")) + " · " + exact(item.interval))
                         .font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
                     if let error = item.sendError { Text(error).font(.caption).foregroundStyle(Theme.danger).lineLimit(2) }
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -242,7 +246,7 @@ struct ReviewView: View {
                         history.restoreIdle(item)
                     }
                 }
-                if item.hasCategory { Button("Hourly rate") { rate = item } }
+                if item.draft.client != nil { Button("Hourly rate") { rate = item } }
                 if let conflict { Button("See overlap") { preview = nil; selectedConflict = conflict.id } }
                 if let group = item.allocation?.group, history.canUndoAllocation(group) {
                     Button("Undo split") { history.undoAllocation(group) }
@@ -266,7 +270,10 @@ struct ReviewView: View {
             Divider()
             if !data.canReview { Text("Add missing clients and verify uncertain saves to continue.").foregroundStyle(Theme.danger) }
             if !data.open.isEmpty { Text("\(data.open.count) open intervals are excluded from sending.") }
-            if held.contains(where: { !$0.isBillable && !$0.hasCategory }) { Text("Non-billable entries without a client stay on this Mac.") }
+            if held.contains(where: { !$0.isBillable && !$0.hasCategory }) { Text("Non-billable entries without a client or task stay on this Mac.") }
+            if !data.mcpConnected && held.contains(where: { $0.draft.standaloneID != nil }) {
+                Text("Connect Moxie MCP to send standalone time. These entries are held on this Mac.")
+            }
             if !data.gaps.isEmpty { Text("\(data.gaps.count) possible gaps. Add work or dismiss breaks.") }
             if let error = MoxieEntriesCache.shared.lastError { Text(error).font(.caption).foregroundStyle(Theme.danger) }
             if settings.showQuest && settings.petEnabled && Calendar.current.isDateInToday(ui.reviewDate) {
@@ -298,7 +305,8 @@ struct ReviewView: View {
                 }
             }
             Text(settings.rates.estimate(snapshot)).bold()
-            if !settings.isConfigured { Button("Set up Moxie") { ui.settingsPage = "Moxie account"; ui.route = .settings } }
+            let needsSetup = !settings.isConfigured && snapshot.contains { $0.draft.client != nil }
+            if needsSetup { Button("Set up Moxie") { ui.settingsPage = "Moxie account"; ui.route = .settings } }
             HStack {
                 Button("Back") { preview = nil }.buttonStyle(ChipButtonStyle())
                 Spacer()
@@ -308,7 +316,7 @@ struct ReviewView: View {
                         result = "\(outcome.sent) sent · \(outcome.failed) failed · \(outcome.skipped) held"
                         preview = nil
                     }
-                }.buttonStyle(PrimaryButtonStyle()).disabled(!settings.isConfigured || timer.isSending || data.ready != snapshot || !data.canReview)
+                }.buttonStyle(PrimaryButtonStyle()).disabled(needsSetup || timer.isSending || data.ready != snapshot || !data.canReview)
             }
         }
     }

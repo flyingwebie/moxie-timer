@@ -20,7 +20,7 @@ final class Clock {
 @MainActor @Observable
 final class WidgetUI {
     enum Tab { case focus, timer, recent, insights, pet }
-    enum Route { case reports, settings, addEntry, tasks, capture, review, details, addTask, classicPet, block }
+    enum Route { case reports, settings, addEntry, tasks, capture, review, details, addTask, block }
 
     /// How the entry editor should open: blank, prefilled with a time range (filling a gap), or editing a held entry.
     struct EditorSeed {
@@ -31,6 +31,15 @@ final class WidgetUI {
     }
 
     private(set) var expanded = false
+    // The panel's display can differ from the frontmost app's main screen.
+    var displaySize = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1280, height: 800)
+    var expandedSize: CGSize {
+        CGSize(width: min(984, max(1, displaySize.width - 48)),
+               height: min(660, max(1, displaySize.height - 48)))
+    }
+
+    var showingTasks: Bool { route == .tasks || (route == nil && tab == .focus) }
+
     var tab: Tab = .timer
     var newDraft = EntryDraft()
     var startAt: Date?

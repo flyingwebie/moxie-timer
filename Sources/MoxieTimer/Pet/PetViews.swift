@@ -6,7 +6,7 @@ struct PetPerch: View {
     @State private var showCard = false
 
     var body: some View {
-        PetView(size: 46)
+        PetPortrait(size: 46)
             .frame(width: 50, height: 46)
             .contentShape(Rectangle())
             .onTapGesture {
@@ -73,7 +73,7 @@ struct PetCard: View {
 
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                PetView(size: 56)
+                PetPortrait(size: 56)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(settings.petName).font(.system(size: 16, weight: .bold)).foregroundStyle(Theme.ink)
                     Text("Level \(pet.level) · \(moodWord)").font(.system(size: 12)).foregroundStyle(Theme.muted)
@@ -118,7 +118,7 @@ struct PetCard: View {
                 .foregroundStyle(Theme.ink.opacity(0.8))
                 .fixedSize(horizontal: false, vertical: true)
 
-            SpeciesPicker(selection: $settings.petSpecies, compact: true)
+            if settings.companion == "Classic" { SpeciesPicker(selection: $settings.petSpecies, compact: true) }
 
             HStack {
                 Text("Wearing").font(.system(size: 12))
@@ -132,7 +132,7 @@ struct PetCard: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 CapsLabel("How to make \(settings.petName) happy")
-                guide("timer", "Focus in a block (Focus tab)", "+1 XP / min")
+                guide("timer", "Focus in a block (Tasks → Focus)", "+1 XP / min")
                 guide("scope", "Finish a focus block", "+10 XP")
                 guide("checkmark.circle", "Complete a task or ticket", "+20 XP")
                 guide("arrow.uturn.backward", "Come back after drifting", "+5 XP")
@@ -181,6 +181,8 @@ struct PetCard: View {
 }
 
 struct PetSettingsSection: View {
+    @Environment(PetStore.self) private var pet
+    @Environment(WidgetUI.self) private var ui
     @Environment(AppSettings.self) private var settings
     @Environment(AIService.self) private var ai
     @Environment(PetSkillStore.self) private var skills
@@ -189,30 +191,40 @@ struct PetSettingsSection: View {
         @Bindable var settings = settings
 
         VStack(alignment: .leading, spacing: 8) {
-            CapsLabel("Your pet")
-            Toggle("Show the pet next to the timer", isOn: $settings.petEnabled)
-                .toggleStyle(.switch).tint(Theme.navy).controlSize(.small).font(.system(size: 12))
-
-            SpeciesPicker(selection: $settings.petSpecies)
-
             HStack {
-                Text("Name").font(.system(size: 12))
+                Text("Your companion").font(.headline)
                 Spacer()
-                FieldBox { TextField("Blip", text: $settings.petName).textFieldStyle(.plain).font(.system(size: 12)) }
-                    .frame(width: 150)
-            }
+                Toggle("Show companion", isOn: $settings.petEnabled)
+                Toggle("Show daily quest", isOn: $settings.showQuest)
+            }.toggleStyle(.switch).controlSize(.small).padding(.bottom, 6)
+            CompanionPicker()
+            HStack(spacing: 12) {
+                Text("Name")
+                TextField(settings.companion, text: $settings.petName).textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 186)
+                Spacer()
+                Button("Open collection") { ui.home(.pet) }.buttonStyle(ChipButtonStyle())
+                Button("Voice & phrases") { ui.settingsPage = "Voice & phrases" }.buttonStyle(ChipButtonStyle())
+            }.padding(.vertical, 8)
+            Divider()
             HStack {
-                Text("Persona").font(.system(size: 12))
+                Text("Wardrobe")
+                OptionMenu(title: settings.petAccessory == "auto" ? "Automatic" : pet.accessory.title) {
+                    Button("Automatic") { settings.petAccessory = "auto" }
+                    ForEach(pet.unlocked) { item in
+                        Button(item.title) { settings.petAccessory = item.rawValue }
+                    }
+                }.frame(width: 155)
                 Spacer()
-                Picker("Persona", selection: $settings.petPersona) {
-                    ForEach(skills.personas) { persona in Text(persona.name).tag(persona.id) }
+                Text("Persona")
+                OptionMenu(title: skills.persona()?.name ?? "Quiet (emoji only)") {
+                    ForEach(skills.personas) { persona in
+                        Button(persona.name) { settings.petPersona = persona.id }
+                    }
                     Divider()
-                    Text("Quiet (emoji only)").tag(PetSkillStore.quietID)
-                }
-                .labelsHidden()
-                .frame(width: 150)
-                .disabled(settings.petPersonaRotate)
-            }
+                    Button("Quiet (emoji only)") { settings.petPersona = PetSkillStore.quietID }
+                }.frame(width: 170).disabled(settings.petPersonaRotate)
+            }.padding(.vertical, 4)
             Toggle("Surprise me: a different persona each day", isOn: $settings.petPersonaRotate)
                 .toggleStyle(.switch).tint(Theme.navy).controlSize(.small).font(.system(size: 12))
             HStack(spacing: 8) {

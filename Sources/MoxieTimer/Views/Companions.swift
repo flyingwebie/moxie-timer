@@ -27,16 +27,16 @@ struct CompanionDashboard: View {
                                 HStack { Text(settings.petName).font(.system(size: 28, weight: .bold)).lineLimit(1); Image(systemName: "pencil") }
                             }.buttonStyle(.plain)
                         }
-                        Text(settings.companion == "Classic" ? pet.species.title : (settings.companion == "Pip" ? "Playful fox" : settings.companion))
+                        Text(settings.companion == "Classic" ? "Classic · " + pet.species.title : "Companion · " + settings.companion)
                         HStack {
                             Text("Level \(pet.level)").foregroundStyle(Theme.navy).padding(6).background(.white, in: Capsule())
                             Text("\(Int(pet.xp)) / \(Int(pet.xpForNextLevel)) XP").foregroundStyle(Theme.muted)
                         }.font(.caption.bold())
-                        ProgressView(value: pet.progressToNext).tint(Theme.navy)
+                        ProgressView(value: pet.progressToNext).tint(Theme.navy).frame(width: 315)
                     }
                     Spacer()
                     PetPortrait(size: 168, pose: pet.rewardVisible ? "Win" : "Pip")
-                }.padding(.horizontal, 20)
+                }.padding(.horizontal, 42)
             }.frame(height: 190).clipShape(.rect(cornerRadius: 16))
             Picker("Companions", selection: $section) {
                 ForEach(["Pets","Wardrobe","Personality","Quest"], id: \.self) { Text($0) }
@@ -63,39 +63,54 @@ struct CompanionDashboard: View {
                         }.pickerStyle(.segmented)
                         Button("Voice & phrases") { ui.settingsPage = "Voice & phrases"; ui.route = .settings }
                         Button("Personalities and situation rules") { PetSkillsWindow.shared.show() }
-                        Button("Advanced pet settings") { ui.route = .classicPet }
+                        Button("Companion settings") { ui.settingsPage = "Companions"; ui.route = .settings }
                     }.padding()
                 case "Quest":
                     QuestProgress(compact: false).padding(6)
                     Toggle("Show daily quest", isOn: $settings.showQuest)
                 default:
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 8) {
-                        ForEach(PetPortrait.names + ["Classic"], id: \.self) { name in
-                            let active = settings.companion == name
-                            Button {
-                                settings.companion = name
-                                settings.petName = name == "Classic" ? pet.species.title : name
-                                settings.petEnabled = true
-                                if name == "Classic" { ui.route = .classicPet }
-                            } label: {
-                                VStack(spacing: 0) {
-                                    PetPortrait(size: 64, preview: name)
-                                    Text(name == "Classic" ? "See all" : name).font(.system(size: 12, weight: .semibold))
-                                }.frame(maxWidth: .infinity).frame(height: 90)
-                                .background(active ? Theme.lavender : Theme.cream, in: .rect(cornerRadius: 13))
-                                .overlay {
-                                    if active { RoundedRectangle(cornerRadius: 13).strokeBorder(Theme.navy) }
-                                }
-                                .overlay(alignment: .topTrailing) {
-                                    if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.navy).padding(5) }
-                                }
-                            }.buttonStyle(.plain)
-                        }
-                    }
+                    CompanionPicker()
                     Text("Your level and accessories stay with you.").foregroundStyle(Theme.muted).padding(.top, 6)
                 }
-            }.frame(height: 232)
+            }.frame(maxHeight: .infinity)
         }.padding(.horizontal, 18).padding(.bottom, 16)
+    }
+}
+
+/// The same collection and selection behavior in Pets and Settings.
+struct CompanionPicker: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(PetStore.self) private var pet
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 8) {
+            ForEach(PetPortrait.names + ["Classic"], id: \.self) { name in
+                let active = settings.companion == name
+                Button {
+                    settings.chooseCompanion(name, classic: pet.species)
+                } label: {
+                    VStack(spacing: 0) {
+                        PetPortrait(size: 72, preview: active ? nil : name)
+                        Text(name).font(.system(size: 12, weight: .semibold))
+                    }.frame(maxWidth: .infinity).frame(height: 102)
+                    .background(active ? Theme.lavender : Theme.cream, in: .rect(cornerRadius: 13))
+                    .overlay {
+                        if active { RoundedRectangle(cornerRadius: 13).strokeBorder(Theme.navy) }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.navy).padding(5) }
+                    }
+                }.buttonStyle(.plain).accessibilityLabel(name)
+                    .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+        if settings.companion == "Classic" {
+            CapsLabel("Classic pets").padding(.top, 12)
+            SpeciesPicker(selection: Binding(get: { settings.petSpecies }, set: { id in
+                guard let species = PetSpecies(rawValue: id), pet.isUnlocked(species) else { return }
+                settings.chooseCompanion("Classic", classic: species)
+            }))
+        }
     }
 }
 

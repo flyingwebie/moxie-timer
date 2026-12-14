@@ -11,8 +11,8 @@
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-native-3B4C93)
 ![Unofficial](https://img.shields.io/badge/Moxie-unofficial-orange)
 
-<img src="docs/images/workspace/timer.png" alt="Pip with two running timers and a paused proposal" width="47%">
-<img src="docs/images/workspace/capture.png" alt="Start a parallel timer or switch to another project" width="47%">
+<img src="docs/images/workspace/timer.png" alt="Pip with two running timers and today’s quest" width="47%">
+<img src="docs/images/workspace/capture.png" alt="Setting up a new timer" width="47%">
 
 </div>
 
@@ -40,13 +40,25 @@ A quick timer stays local until you assign a client and send it. Use **Tasks** t
 - 📞 **Calls aware:** breaks, nudges and the pet wait while you're on a call, and the timer keeps going.
 - 🔒 **Local first:** your history, learned projects and AI voices stay on your Mac.
 
+## Tasks and standalone time
+
+Open **Tasks** and use **List** for project work or **Focus** for a single task. Connect Moxie MCP and
+set your workspace email in **Settings → Moxie account**. The right pane shows standalone tasks assigned
+to you. These are shared workspace records without a client or project. Private dock To-Dos stay separate.
+
+Add a task with an optional due date, choose **Start**, then confirm the timer. Standalone work defaults
+to non-billable. Stop the timer and send held entries from **Today**. The clock on each task counts
+work recorded on this Mac, including open timers and held entries. **Moxie hours** fetches your saved
+time for the task across devices. The figures can overlap, so they are shown separately. Use **Completed**
+to check past work.
+
 ## Focus mode
 
-<p align="center"><img src="docs/images/workspace/focus.png" alt="A focus block with a saved next step" width="488"></p>
+<p align="center"><img src="docs/images/workspace/focus.png" alt="Choosing a task to focus on" width="100%"></p>
 
 How it works:
 
-1. **Type the one thing.** The box at the top of the Focus tab is the main action. Pick a **client**, **project** and
+1. **Type the one thing.** Open **Tasks → Focus** and use the box at the top. Pick a **client**, **project** and
    **due date** right there (searchable chips), then press **Enter**: **Add & focus** creates the task in Moxie,
    assigned to you, and starts focusing on it. **Add for later** adds it to Up next instead, and **Just focus** starts
    without creating a Moxie task. When Up next is filtered, the box starts from that client and project, so new tasks
@@ -71,7 +83,7 @@ More detail:
 
 ## Time you can trust
 
-<img src="docs/images/workspace/review.png" alt="Reviewing a 12-minute overlap and previewing a €174 estimate" width="100%">
+<img src="docs/images/workspace/review.png" alt="Reviewing a 12-minute overlap and splitting the time" width="100%">
 
 - **Today** shows held entries, untracked gaps, original intervals and running clocks. Stop holds entries
   on this Mac by default. You can fill or dismiss gaps, restore idle time and review the day at 17:30.
@@ -109,7 +121,9 @@ arrows.
 - **Where the time went:** hours per client with the billable part shown in the bar. Click a client for its projects.
 - **When you work:** a strip of your busiest hours of the day.
 
-Open **Insights** directly at the top of the widget. Open **History** at the bottom for weekly entries.
+The expanded widget keeps the same size as you switch tabs. Use the gear in the top right or press
+**⌘,** to open Settings. Use **Tasks → Focus** and **History** to return to a focus block or
+review weekly entries. **Pets** and the voice controls stay in the bottom bar.
 Insights counts each second of tracked and billable time once, including running timers. Project rows
 show effort on each task. Check shared billable intervals in Today before estimating fees.
 The main totals use this Mac’s timers. The separate Moxie breakdown checks invoice links when live sync is active.
@@ -163,10 +177,12 @@ run `MOXIE_TEST_PDF=1 bash scripts/test.sh`.
 
 ## Your pet
 
-<p align="center"><img src="docs/images/workspace/pets.png" alt="Companions, wardrobe, personality and daily quest" width="488"></p>
+<img src="docs/images/workspace/pets.png" alt="Companions, wardrobe, personality and daily quest" width="49%">
+<img src="docs/images/workspace/settings.png" alt="Choosing Luna in the Companions settings" width="49%">
 
-Click the pet to meet Pip and six more companions, or choose Classic to use your existing unlocked
-pets and accessories. The optional daily quest gives 20 XP once a day for a reviewed timesheet, a
+Open **Pets** or **Settings → Companions** to choose Pip, Bud, Luna, Mochi, Zig, Boo or Byte.
+Choose **Classic** to see your unlocked classic pets. Both screens share your selection, nickname and
+accessories. The optional daily quest gives 20 XP once a day for a reviewed timesheet, a
 focus block or a break. You can hide the pet and keep tracking.
 
 - **Mood, levels and a wardrobe:** XP (about 1 per focused minute, plus bonuses) unlocks a sparkle, bow, sprout,

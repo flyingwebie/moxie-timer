@@ -288,8 +288,7 @@ struct LoggedEntry: Codable, Identifiable, Hashable {
     var allocation: AllocationSource?
     var localOnly: Bool?
     var isPending: Bool { pending == true }
-    /// Ready to send: a client is enough; project, task and ticket are optional.
-    var hasCategory: Bool { draft.client != nil }
+    var hasCategory: Bool { draft.client != nil || draft.standaloneID != nil }
     var duration: TimeInterval { end.timeIntervalSince(start) }
     /// Billable state as Moxie stored it, falling back to what was requested.
     var isBillable: Bool { moxieBillable ?? draft.isBillable }

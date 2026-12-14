@@ -2,6 +2,7 @@ import SwiftUI
 
 /// All open Moxie tasks, grouped by when they're due.
 struct TaskListView: View {
+    let standaloneIDs: Set<String>
     @Environment(ReportStore.self) private var reports
     @Environment(Clock.self) private var clock
     @Environment(TaskInbox.self) private var inbox
@@ -20,12 +21,7 @@ struct TaskListView: View {
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Button { ui.route = nil } label: {
-                    Label("Tasks", systemImage: "chevron.left")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.ink)
-                }
-                .buttonStyle(.plain)
+                Label("Moxie tasks", systemImage: "checklist").font(.headline)
                 WindowDragArea().frame(maxWidth: .infinity).frame(height: 24)
                 if inbox.isLoading {
                     ProgressView().controlSize(.small)
@@ -60,12 +56,15 @@ struct TaskListView: View {
 
             InboxFilterBar()
 
+            if let banner = focus.banner {
+                CelebrationBanner(message: banner) { focus.banner = nil }
+            }
             if let error = inbox.lastError {
                 ErrorBanner(message: error) { inbox.lastError = nil }
             }
 
             HStack {
-                if settings.isConfigured { AddTodoRow() } else { Button("+  Add a local task") { ui.compose() }.buttonStyle(.link); Spacer() }
+                if settings.isConfigured { AddTaskRow() } else { Button("+  Add a local task") { ui.compose() }.buttonStyle(.link); Spacer() }
                 Button("Pick for me") {
                     if let first = maintenance.first(where: { $0.item.due(at: clock.now) }) {
                         ui.compose(first.item.draft(first.work))
@@ -118,7 +117,7 @@ struct TaskListView: View {
                     ForEach(groups, id: \.title) { group in
                         Section {
                             ForEach(group.tasks) { task in
-                                TaskRow(task: task) {
+                                TaskRow(task: task, isNew: inbox.justAdded.contains(task.id)) {
                                     ui.compose(task.timerDraft)
                                 }
                             }
@@ -141,7 +140,7 @@ struct TaskListView: View {
                     }
                 }
             }
-            .frame(height: 316)
+            .frame(maxHeight: .infinity)
         }
         .padding(16)
         .task { if settings.isConfigured { await inbox.refreshIfStale(mcp: live.isActive ? live.mcp : nil) } }
@@ -173,7 +172,8 @@ struct TaskListView: View {
     private var groups: [Group] {
         let q = query.trimmingCharacters(in: .whitespaces)
         let tasks = inbox.visibleTasks.filter { task in
-            q.isEmpty || task.name.localizedCaseInsensitiveContains(q)
+            guard !standaloneIDs.contains(task.id) else { return false }
+            return q.isEmpty || task.name.localizedCaseInsensitiveContains(q)
                 || (task.client?.name ?? "").localizedCaseInsensitiveContains(q)
                 || (task.project?.name ?? "").localizedCaseInsensitiveContains(q)
         }
@@ -217,7 +217,7 @@ struct CaptureView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Button { ui.route = nil } label: {
+                Button { ui.route = .tasks } label: {
                     Label("Capture a task", systemImage: "chevron.left")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Theme.ink)
@@ -371,10 +371,9 @@ struct CaptureView: View {
                     ui.compose(task.timerDraft)
                 } else {
                     focus.banner = inbox.matchesFilter(task)
-                        ? "Added “\(trimmed)” to Moxie — it's at the top of Up next."
+                        ? "Added “\(trimmed)” to Moxie — it’s pinned in your list."
                         : "Added “\(trimmed)” to Moxie. It's outside your current filter — clear the filter to see it."
-                    ui.tab = .focus
-                    ui.route = nil
+                    ui.route = .tasks
                 }
             } catch {
                 self.error = error.localizedDescription
@@ -472,7 +471,7 @@ struct InboxFilterBar: View {
 
 /// Todoist-style quick add: type and press Enter. The task lands in Moxie, assigned to you, under the
 /// current client/project filter, and stays pinned at the top of the list.
-struct AddTodoRow: View {
+struct AddTaskRow: View {
     @Environment(TaskInbox.self) private var inbox
     @State private var name = ""
     @State private var saving = false
@@ -508,9 +507,9 @@ struct AddTodoRow: View {
     }
 
     private var placeholder: String {
-        if let project = inbox.filterProject { return "Add a to-do in \(project.name)…" }
-        if let client = inbox.filterClient { return "Add a to-do for \(client.name)…" }
-        return "Add a to-do…"
+        if let project = inbox.filterProject { return "Add a task in \(project.name)…" }
+        if let client = inbox.filterClient { return "Add a task for \(client.name)…" }
+        return "Add a task…"
     }
 
     private func add() {
@@ -533,6 +532,6 @@ struct AddTodoRow: View {
 extension MoxieTask {
     var timerDraft: EntryDraft {
         EntryDraft(client: clientRef, project: projectRef, task: isTicket ? nil : Ref(id: id, name: name),
-                   ticket: sourceTicketId.map { Ref(id: $0, name: name) })
+                   ticket: sourceTicketId.map { Ref(id: $0, name: name) }, billable: !isStandalone)
     }
 }

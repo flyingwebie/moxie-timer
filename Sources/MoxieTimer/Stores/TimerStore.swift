@@ -313,12 +313,12 @@ final class TimerStore {
         let rows = item.entries(at: now)
         guard !rows.isEmpty else { lastError = LogError.invalidRange.localizedDescription; return }
         let conflict = rows.contains { overlaps($0, excluding: item.id) }
-        if !settings.holdForReview && !settings.isConfigured {
+        if !settings.holdForReview && !settings.isConfigured && item.draft.standaloneID == nil {
             setRunning(false, id: item.id)
             lastError = LogError.notConfigured.localizedDescription
             return
         }
-        let hold = settings.holdForReview || conflict || rows.count > 1 || item.draft.client == nil || item.session.excludedIdle != nil
+        let hold = settings.holdForReview || conflict || rows.count > 1 || !canSubmit(item.draft) || item.session.excludedIdle != nil
         isSaving = true
         defer { isSaving = false }
         lastError = nil
@@ -352,7 +352,11 @@ final class TimerStore {
 
     var startChoice: StartChoice { settings.startChoice }
     var switchTarget: WorkClock? { selected?.session.isRunning == true ? selected : working ?? running.first }
-    var canSaveCurrent: Bool { settings.holdForReview || draft.client != nil }
+    private func canSubmit(_ draft: EntryDraft) -> Bool {
+        draft.client != nil || (draft.standaloneID != nil && live?.isConnected == true)
+    }
+
+    var canSaveCurrent: Bool { settings.holdForReview || draft.client != nil || draft.standaloneID != nil }
     var holdsForReview: Bool { settings.holdForReview }
 
     func lastProject(forClient clientId: String) -> Ref? {
@@ -364,7 +368,7 @@ final class TimerStore {
         let entry = LoggedEntry(id: UUID().uuidString, start: start.wholeSecond, end: end.wholeSecond,
                                 draft: draft, pending: true)
         guard history.replace([], with: [entry]) else { throw LogError.changed }
-        if settings.holdForReview || overlaps(entry) || draft.client == nil { return entry }
+        if settings.holdForReview || overlaps(entry) || !canSubmit(draft) { return entry }
         do { return try await send(entry) }
         catch { notice = "Saved for review. " + error.localizedDescription; return entry }
     }
@@ -374,8 +378,20 @@ final class TimerStore {
         guard history.entries.contains(entry), entry.isPending, !inFlight.contains(entry.id) else { throw LogError.changed }
         guard entry.needsVerification != true else { throw LogError.verification }
         guard !overlaps(entry) else { throw LogError.conflict }
-        guard let api = settings.makeAPI(), settings.isConfigured else { throw LogError.notConfigured }
-        guard let client = entry.draft.client else { throw LogError.missingClientOrProject }
+        let submit: () async throws -> TimerEvent?
+        if entry.draft.standaloneID != nil {
+            guard let live, live.isConnected else { throw UpdateError("Connect Moxie MCP to send standalone time.") }
+            submit = { try await live.service.createStandaloneTime(entry) }
+        } else {
+            guard let api = settings.makeAPI(), settings.isConfigured else { throw LogError.notConfigured }
+            guard let client = entry.draft.client else { throw LogError.missingClientOrProject }
+            let request = TimeEntryRequest(
+                timerStart: entry.start.formatted(.iso8601), timerEnd: entry.end.formatted(.iso8601),
+                clientName: client.name, projectName: entry.draft.project?.name, deliverableName: entry.draft.task?.name,
+                notes: entry.draft.composedNotes, userEmail: settings.userEmail.trimmingCharacters(in: .whitespaces),
+                billable: entry.isBillable)
+            submit = { try await api.createTimeEntry(request) }
+        }
         guard entry.end > entry.start, entry.end <= .now else { throw LogError.invalidRange }
         inFlight.insert(entry.id)
         defer { inFlight.remove(entry.id) }
@@ -404,11 +420,7 @@ final class TimerStore {
         pending.needsVerification = true
         guard history.replace([entry], with: [pending]) else { throw LogError.changed }
         do {
-            let result = try await api.createTimeEntry(TimeEntryRequest(
-                timerStart: entry.start.formatted(.iso8601), timerEnd: entry.end.formatted(.iso8601),
-                clientName: client.name, projectName: entry.draft.project?.name, deliverableName: entry.draft.task?.name,
-                notes: entry.draft.composedNotes, userEmail: settings.userEmail.trimmingCharacters(in: .whitespaces),
-                billable: entry.isBillable))
+            let result = try await submit()
             var sent = entry
             sent.moxieId = result?.id
             sent.moxieBillable = result?.billable
@@ -430,12 +442,12 @@ final class TimerStore {
     }
 
     static func match(_ entry: LoggedEntry, in remote: [MoxieRemoteEntry]) -> MoxieRemoteEntry? {
-        guard let client = entry.draft.client else { return nil }
+        guard entry.hasCategory else { return nil }
         return remote.first {
             guard let start = $0.start else { return false }
             let end = $0.end ?? start.addingTimeInterval($0.duration)
             return start.wholeSecond == entry.start.wholeSecond && end.wholeSecond == entry.end.wholeSecond &&
-                $0.clientId == client.id && $0.projectId == entry.draft.project?.id &&
+                $0.clientId == entry.draft.client?.id && $0.projectId == entry.draft.project?.id &&
                 $0.taskId == entry.draft.task?.id && $0.isBillable == entry.isBillable &&
                 (($0.ticketId == entry.draft.ticket?.id && ($0.notes ?? "") == entry.draft.notes) ||
                     ($0.ticketId == nil && ($0.notes ?? "") == (entry.draft.composedNotes ?? "")))

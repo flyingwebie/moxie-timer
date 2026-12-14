@@ -47,6 +47,11 @@ final class TaskInbox {
     private(set) var moxieSignals: [String: String] = [:]
     @ObservationIgnored private var signalsLoadedAt: Date?
 
+    func removeCompletedTask(_ id: String) {
+        tasks.removeAll { $0.id == id }
+        clearJustAdded(id)
+    }
+
     func clearJustAdded(_ id: String) {
         justAdded.removeAll { $0 == id }
     }
@@ -255,7 +260,7 @@ final class TaskInbox {
             throw UpdateError("Couldn't find a “complete” stage for this project in Moxie.")
         }
         let updated = try await api.updateTask(id: task.id, fields: ["statusId": done.id])
-        tasks.removeAll { $0.id == task.id }
+        removeCompletedTask(task.id)
         guard let updated else { return true }
         return updated.statusId == done.id || !(updated.completed ?? "").isEmpty
     }
