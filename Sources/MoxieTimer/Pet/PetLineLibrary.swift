@@ -107,7 +107,7 @@ final class PetLineLibrary {
     }
 
     private func signature(persona: PetSkill) -> String {
-        [persona.markdown, settings.petName, settings.petUserName].joined(separator: "\u{1}")
+        [persona.markdown, settings.petName, settings.prompts.sayNames ? settings.petUserName : ""].joined(separator: "\u{1}")
     }
 
     private func signature(rule: PetSkill, persona: PetSkill) -> String {
@@ -158,7 +158,7 @@ final class PetLineLibrary {
             for start in stride(from: 0, to: job.events.count, by: size) {
                 let batch = Array(job.events[start..<min(start + size, job.events.count)])
                 do {
-                    let reply = try await ai.generate(instructions: instructions(for: job, count: Self.personaLines),
+                    let reply = try await ai.generate(instructions: settings.privatePetText(instructions(for: job, count: Self.personaLines)),
                                                       prompt: prompt(for: batch), preferring: preferredEngine)
                     merge(parse(reply), into: &parsed)
                 } catch {
@@ -175,7 +175,7 @@ final class PetLineLibrary {
                 var replies: [String: [String: [String]]] = [:]
                 var firstError: Error?
                 do {
-                    let reply = try await ai.generate(instructions: combinedInstructions(for: chunk), prompt: combinedPrompt(for: chunk),
+                    let reply = try await ai.generate(instructions: settings.privatePetText(combinedInstructions(for: chunk)), prompt: settings.privatePetText(combinedPrompt(for: chunk)),
                                                       preferring: preferredEngine)
                     replies = splitByRule(reply, rules: chunk.map(\.skill.id))
                 } catch {
@@ -205,7 +205,7 @@ final class PetLineLibrary {
         if firstError == nil || !parsed.isEmpty {
             for start in stride(from: 0, to: thin.count, by: 4) {
                 let batch = Array(thin[start..<min(start + 4, thin.count)])
-                guard let reply = try? await ai.generate(instructions: instructions(for: job, count: target), prompt: prompt(for: batch),
+                guard let reply = try? await ai.generate(instructions: settings.privatePetText(instructions(for: job, count: target)), prompt: prompt(for: batch),
                                                          preferring: preferredEngine) else { break }
                 merge(parse(reply), into: &parsed)
             }
@@ -248,7 +248,7 @@ final class PetLineLibrary {
         let events: [PetEvent] = skill.kind == .persona ? [.hello, .taskDone, .driftStart] : Array(skill.moments.prefix(3))
         guard !events.isEmpty else { return [] }
         let job = Job(key: "", signature: "", skill: skill, persona: persona)
-        let reply = try await ai.generate(instructions: instructions(for: job, count: 1), prompt: prompt(for: events), preferring: preferredEngine)
+        let reply = try await ai.generate(instructions: settings.privatePetText(instructions(for: job, count: 1)), prompt: prompt(for: events), preferring: preferredEngine)
         let parsed = parse(reply)
         return events.compactMap { event in parsed[event.rawValue]?.first.map { (event, $0) } }
     }
@@ -300,7 +300,7 @@ final class PetLineLibrary {
     }
 
     private func instructions(who: String, samples: [String], count: Int, each: String, format: String) -> String {
-        let userName = settings.petUserName.trimmingCharacters(in: .whitespaces)
+        let userName = settings.prompts.sayNames ? settings.petUserName.trimmingCharacters(in: .whitespaces) : ""
         return """
         You write the lines for \(settings.petName), a tiny pet that sits next to a focus timer on a Mac and helps \
         a person with ADHD stay on task. Follow the persona closely, including its language.

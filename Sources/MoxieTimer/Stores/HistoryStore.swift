@@ -89,9 +89,10 @@ final class HistoryStore {
     }
 
     func verify(_ item: LoggedEntry, sent: Bool) {
-        guard item.needsVerification == true, entries.contains(item) else { return }
+        guard item.needsVerification == true, sent || item.mirrorStop?.savedID == nil, entries.contains(item) else { return }
         var copy = item
         copy.needsVerification = nil
+        copy.mirrorStop = nil
         copy.sendError = nil
         if sent { copy.pending = nil }
         update(copy)
@@ -108,8 +109,27 @@ final class HistoryStore {
     }
 
     func remove(_ entry: LoggedEntry) {
-        guard entry.needsVerification != true else { return }
+        guard entry.mirrorStop == nil else { return }
         replace([entry], with: [])
+    }
+
+    /// Held time you know is in Moxie already. Keeps the record, never sends it.
+    func markSent(_ entry: LoggedEntry) {
+        guard entry.editable else { return }
+        var copy = entry
+        copy.pending = nil
+        copy.needsVerification = nil
+        copy.sendError = nil
+        update(copy)
+    }
+
+    /// Undo for `markSent`. A row with a Moxie ID really was saved and can't come back.
+    func holdAgain(_ entry: LoggedEntry) {
+        guard !entry.isPending, entry.moxieId == nil, entry.localOnly != true else { return }
+        var copy = entry
+        copy.pending = true
+        copy.needsVerification = true
+        update(copy)
     }
 
     func total(today now: Date) -> TimeInterval {
@@ -122,7 +142,7 @@ final class HistoryStore {
     }
 
     func entries(in interval: DateInterval) -> [LoggedEntry] {
-        entries.filter { $0.start >= interval.start && $0.start < interval.end }
+        entries.filter { $0.start < interval.end && $0.end > interval.start }
     }
 
     func total(in interval: DateInterval) -> TimeInterval {

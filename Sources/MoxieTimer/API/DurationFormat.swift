@@ -7,6 +7,13 @@ enum DurationFormat {
         return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
     }
 
+    /// Compare the two displayed clocks at the same precision as clock(_:).
+    static func comparison(local: TimeInterval, remote: TimeInterval) -> String {
+        let difference = max(0, Int(remote)) - max(0, Int(local))
+        guard difference != 0 else { return "Both clocks agree" }
+        return clock(TimeInterval(abs(difference))) + (difference > 0 ? " more in Moxie" : " more on this Mac")
+    }
+
     /// `2h 32m`, `15m`, `0m`
     static func short(_ interval: TimeInterval) -> String {
         let minutes = max(0, Int((interval / 60).rounded()))

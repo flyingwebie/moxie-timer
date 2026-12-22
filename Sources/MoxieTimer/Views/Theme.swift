@@ -99,6 +99,7 @@ struct CircleIconButton: View {
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(help.isEmpty ? systemName : help)
     }
 }
 

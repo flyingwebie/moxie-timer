@@ -5,12 +5,13 @@ struct RecentTab: View {
     @Environment(TimerStore.self) private var timer
     @Environment(Clock.self) private var clock
     @Environment(WidgetUI.self) private var ui
+    @Environment(StatsStore.self) private var focusStats
     /// The entry opened to show its details.
-    @State private var openEntry: String?
+    private var openEntry: String? { get { ui.historyOpen } nonmutating set { ui.historyOpen = newValue } }
     /// 0 = this week, -1 = last week, …
-    @State private var weekOffset = 0
+    private var weekOffset: Int { get { ui.historyWeek } nonmutating set { ui.historyWeek = newValue } }
     /// Narrow the list to one day of the shown week (click a bar).
-    @State private var selectedDay: Date?
+    private var selectedDay: Date? { get { ui.historyDay } nonmutating set { ui.historyDay = newValue } }
     /// A sent entry (local or Moxie-only) the user asked to permanently delete in Moxie.
     @State private var deleteConfirmEntry: LoggedEntry?
     @State private var remoteActionError: String?
@@ -76,108 +77,41 @@ struct RecentTab: View {
         return "\(startText) – \(endText)"
     }
 
+    /// Narrow the list to one client (click it in the comparison).
+    @State private var client: String?
+    @State private var onlyUnsent = false
+
     var body: some View {
         let interval = weekInterval
-        let weekTotal = history.total(in: interval)
-        let groups = displayGroups(in: interval).filter { group in
-            selectedDay.map { Calendar.current.isDate(group.day, inSameDayAs: $0) } ?? true
-        }
-        let daysWithTime = Set(history.entries(in: interval).map { Calendar.current.startOfDay(for: $0.start) }).count
+        let calendar = Calendar.current
+        let earlier = DateInterval(start: calendar.date(byAdding: .weekOfYear, value: -1, to: interval.start) ?? interval.start, end: interval.start)
+        let entries = ReconciledTime.entries(in: interval, history: history, timer: timer, now: clock.minute, includeOpen: false).map(\.entry)
+        let before = ReconciledTime.entries(in: earlier, history: history, timer: timer, now: clock.minute, includeOpen: false).map(\.entry)
+        let week = HistoryWeek(week: interval, entries: entries, before: before, now: clock.minute)
+        let narrow = ui.expandedSize.width < 860
+        let layout = narrow ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(alignment: .top, spacing: 0))
 
-        VStack(alignment: .leading, spacing: 12) {
-            weekNavigator
-
-            HStack(spacing: 8) {
-                if let day = selectedDay {
-                    stat(day.formatted(.dateTime.weekday(.wide)), DurationFormat.short(groups.first?.total ?? 0))
-                } else if weekOffset == 0 {
-                    stat("Today", DurationFormat.short(history.total(today: clock.now)))
-                } else {
-                    stat("Daily average", DurationFormat.short(daysWithTime == 0 ? 0 : weekTotal / Double(daysWithTime)))
-                }
-                stat(weekTitle, DurationFormat.short(weekTotal))
-                Button { ui.route = .addEntry } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: "plus").font(.system(size: 14, weight: .medium))
-                        Text("Add").font(.system(size: 12))
-                    }
-                    .foregroundStyle(Theme.muted)
-                    .frame(width: 58, height: 62)
-                    .background(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Add a time entry manually")
-            }
-
-            WeekChart(week: interval.start, title: weekTitle, selectedDay: $selectedDay)
-
-            if groups.isEmpty {
-                VStack(spacing: 6) {
-                    Image(systemName: "clock.badge.checkmark").font(.system(size: 26)).foregroundStyle(Theme.faint)
-                    Text(history.entries.isEmpty
-                         ? "Entries you log from this widget show up here."
-                         : (selectedDay != nil ? "Nothing logged on this day." : "Nothing logged this week."))
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.muted)
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 140)
-            } else {
+        layout {
+            VStack(alignment: .leading, spacing: 11) {
+                weekNavigator
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                        ForEach(groups) { group in
-                            Section {
-                                ForEach(group.rows) { row in
-                                    let entry = row.entry
-                                    EntryRow(entry: entry, canStart: true, fromMoxie: row.fromMoxie,
-                                             canEditRemote: live.isActive && entry.moxieId != nil && entry.moxieId.flatMap { MoxieEntriesCache.shared.entry(moxieId: $0)?.isInvoiced } != true,
-                                             isOpen: openEntry == entry.id, onToggle: {
-                                        withAnimation(.easeOut(duration: 0.15)) { openEntry = openEntry == entry.id ? nil : entry.id }
-                                    }, onReview: { ui.reviewDate = entry.start; ui.route = .review }) {
-                                        ui.compose(entry.draft.reusable)
-                                    } onRemove: {
-                                        history.remove(entry)
-                                    } onEdit: {
-                                        if entry.needsVerification == true { ui.reviewDate = entry.start; ui.route = .review; return }
-                                        ui.editorSeed = .init(editId: entry.id)
-                                        ui.route = .addEntry
-                                    } onDeleteInMoxie: {
-                                        deleteConfirmEntry = entry
-                                    }
-                                }
-                            } header: {
-                                HStack {
-                                    Text(group.day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().year()).uppercased())
-                                    Spacer()
-                                    Text(DurationFormat.short(group.total).uppercased())
-                                }
-                                .font(.system(size: 11, weight: .bold))
-                                .tracking(0.6)
-                                .foregroundStyle(Theme.ink.opacity(0.75))
-                                .padding(.vertical, 8)
-                                .background(.white)
-                            }
+                    VStack(alignment: .leading, spacing: 11) {
+                        stats(week, days: week.days.filter { $0.total > 0 }.count)
+                        HistoryDaysChart(week: week, selected: Binding(get: { selectedDay }, set: { selectedDay = $0 }))
+                        if !week.clients.isEmpty {
+                            HistoryClientsChart(week: week, selected: $client)
+                            HistoryHoursChart(week: week)
                         }
-                    }
+                    }.padding(.bottom, 14)
                 }
-                .frame(maxHeight: .infinity)
-            }
-
-            if let remoteActionError {
-                ErrorBanner(message: remoteActionError) { self.remoteActionError = nil }
-            }
-
-            Text(live.isActive
-                 ? "Click an entry for its details, or a day in the chart to show only that day. Entries marked “from Moxie” were logged elsewhere. Held entries can be edited in Review; a sent entry can be edited or deleted here while Moxie's live timer is on."
-                 : "Click an entry for its details, or a day in the chart to show only that day. Shows entries logged from this Mac. Held entries can be edited in Review; the Moxie API can't edit entries once sent.")
-                .font(.system(size: 10))
-                .foregroundStyle(Theme.faint)
-                .fixedSize(horizontal: false, vertical: true)
+            }.padding([.horizontal, .top], 16).frame(width: narrow ? nil : max(440, ui.expandedSize.width * 0.5))
+            Divider()
+            list(groups(in: interval), interval: interval).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(16)
-        .task(id: interval) { await MoxieEntriesCache.shared.refresh(interval) }
+        .task(id: interval) {
+            await MoxieEntriesCache.shared.refresh(interval)
+            await MoxieEntriesCache.shared.refresh(earlier)
+        }
         .confirmationDialog("Delete this entry in Moxie?", isPresented: .init(get: { deleteConfirmEntry != nil }, set: { if !$0 { deleteConfirmEntry = nil } }), titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 guard let entry = deleteConfirmEntry else { return }
@@ -187,6 +121,126 @@ struct RecentTab: View {
             Button("Cancel", role: .cancel) { deleteConfirmEntry = nil }
         } message: {
             Text("This permanently removes it from Moxie. This can't be undone.")
+        }
+    }
+
+    // MARK: Left: time, charts and comparisons
+
+    private func stats(_ week: HistoryWeek, days: Int) -> some View {
+        let today = Calendar.current.dateInterval(of: .day, for: clock.minute)!
+        let focus = week.days.reduce(0) { $0 + focusStats.day($1.date).focusSeconds }
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
+            stat(weekTitle, DurationFormat.short(week.total)) {
+                if week.beforeSoFar > 0 {
+                    HistoryDelta(now: week.total, before: week.beforeSoFar)
+                    Text(weekOffset == 0 ? "vs last week by now" : "vs the week before")
+                } else { Text("Nothing the week before") }
+            }
+            if weekOffset == 0 {
+                stat("Today", DurationFormat.short(ReconciledTime.tracked(in: today, history: history, timer: timer, now: clock.minute))) {
+                    Text(timer.running.isEmpty ? "Nothing running" : "Running timers included")
+                }
+            } else {
+                stat("Daily average", DurationFormat.short(days == 0 ? 0 : week.total / Double(days))) { Text("over \(days) \(days == 1 ? "day" : "days") with time") }
+            }
+            stat("Billable", week.total > 0 ? "\(Int((week.billable / week.total * 100).rounded()))%" : "—") {
+                Text("\(DurationFormat.short(week.billable)) of \(DurationFormat.short(week.total))")
+            }
+            stat("Focus blocks", DurationFormat.short(focus)) { Text(focus > 0 ? "of deep work" : "None finished this week") }
+        }
+    }
+
+    private func stat<Detail: View>(_ title: String, _ value: String, @ViewBuilder detail: () -> Detail) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            CapsLabel(title)
+            Text(value).font(.system(size: 21, weight: .bold)).monospacedDigit()
+            HStack(spacing: 4) { detail() }.font(.system(size: 11)).foregroundStyle(Theme.muted).lineLimit(1)
+        }
+        .padding(11).frame(maxWidth: .infinity, alignment: .leading).background(Theme.cream, in: .rect(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Theme.border))
+    }
+
+    // MARK: Right: the entries
+
+    private func groups(in interval: DateInterval) -> [DisplayDay] {
+        displayGroups(in: interval).compactMap { group in
+            if let day = selectedDay, !Calendar.current.isDate(group.day, inSameDayAs: day) { return nil }
+            let rows = group.rows.filter { (client == nil || HistoryWeek.client($0.entry) == client) && (!onlyUnsent || $0.entry.isPending) }
+            return rows.isEmpty ? nil : DisplayDay(day: group.day, rows: rows, total: Billing.tracked(rows.map(\.entry)))
+        }
+    }
+
+    private func list(_ groups: [DisplayDay], interval: DateInterval) -> some View {
+        let count = groups.reduce(0) { $0 + $1.rows.count }
+        let unsent = history.entries(in: interval).filter(\.isPending).count
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Text("Entries").font(.system(size: 15, weight: .bold))
+                Text("\(count)").font(.system(size: 11.5, weight: .bold)).monospacedDigit().foregroundStyle(Theme.navy)
+                    .padding(.horizontal, 8).frame(height: 20).background(Theme.lavender, in: .capsule)
+                Spacer(minLength: 0)
+                Button { ui.route = .addEntry } label: { Label("Add time", systemImage: "plus") }.buttonStyle(ChipButtonStyle()).help("Add a time entry by hand")
+            }
+            if unsent > 0 || selectedDay != nil || client != nil {
+                HStack(spacing: 6) {
+                    if unsent > 0 {
+                        Button { onlyUnsent.toggle() } label: {
+                            Label("Not sent · \(unsent)", systemImage: onlyUnsent ? "checkmark" : "tray.full")
+                        }.buttonStyle(ComicButtonStyle(filled: onlyUnsent)).help(onlyUnsent ? "Show every entry" : "Show only what still has to be reviewed and sent")
+                    }
+                    if let day = selectedDay { clear(day.formatted(.dateTime.weekday(.wide).day())) { selectedDay = nil } }
+                    if let client { clear(client) { self.client = nil } }
+                }
+            }
+            if let remoteActionError { ErrorBanner(message: remoteActionError) { self.remoteActionError = nil } }
+            if groups.isEmpty {
+                VStack(spacing: 6) {
+                    Image(systemName: "clock.badge.checkmark").font(.system(size: 26)).foregroundStyle(Theme.faint)
+                    Text(history.entries.isEmpty ? "Entries you log from this widget show up here." : selectedDay != nil || client != nil || onlyUnsent ? "Nothing matches." : "Nothing logged this week.")
+                        .font(.system(size: 12.5)).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        ForEach(groups) { group in
+                            Section { ForEach(group.rows) { row($0) } } header: {
+                                HStack {
+                                    CapsLabel(group.day.formatted(.dateTime.weekday(.wide).day().month(.abbreviated)))
+                                    Spacer()
+                                    Text(DurationFormat.short(group.total)).font(.system(size: 12, weight: .bold)).monospacedDigit()
+                                }.padding(.vertical, 8).background(.white)
+                            }
+                        }
+                    }.padding(.horizontal, 7)
+                }.padding(.horizontal, -7)
+            }
+            Text("Click an entry for its details. Unsent ones are edited in Today" + (live.isActive ? "; sent ones can be edited here." : "."))
+                .font(.system(size: 11)).foregroundStyle(Theme.muted)
+        }.padding(16)
+    }
+
+    private func clear(_ title: String, _ action: @escaping () -> Void) -> some View {
+        Button { withAnimation(.easeOut(duration: 0.15)) { action() } } label: {
+            HStack(spacing: 5) { Text(title).lineLimit(1); Image(systemName: "xmark").font(.system(size: 8, weight: .heavy)) }
+        }.buttonStyle(ChipButtonStyle()).help("Stop filtering by this")
+    }
+
+    private func row(_ row: DisplayRow) -> some View {
+        let entry = row.entry
+        let editable = row.fromMoxie && entry.needsVerification != true && live.isActive && entry.moxieId != nil
+            && entry.moxieId.flatMap { MoxieEntriesCache.shared.entry(moxieId: $0)?.isInvoiced } != true
+        return EntryRow(entry: entry, canStart: true, fromMoxie: row.fromMoxie, canEditRemote: editable, isOpen: openEntry == entry.id, onToggle: {
+            withAnimation(.easeOut(duration: 0.15)) { openEntry = openEntry == entry.id ? nil : entry.id }
+        }, onReview: { ui.reviewDate = entry.start; ui.reviewEntryID = entry.id; ui.route = .review }) {
+            ui.compose(entry.draft.reusable)
+        } onRemove: {
+            history.remove(entry)
+        } onEdit: {
+            if entry.stopUnconfirmed { ui.reviewDate = entry.start; ui.reviewEntryID = entry.id; ui.route = .review; return }
+            ui.editorSeed = .init(editId: entry.id)
+            ui.route = .addEntry
+        } onDeleteInMoxie: {
+            deleteConfirmEntry = entry
         }
     }
 
@@ -214,18 +268,6 @@ struct RecentTab: View {
                 .disabled(weekOffset >= 0)
                 .opacity(weekOffset >= 0 ? 0.35 : 1)
             Spacer()
-            if let day = selectedDay {
-                Button {
-                    withAnimation(.easeOut(duration: 0.15)) { selectedDay = nil }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(day.formatted(.dateTime.weekday(.abbreviated).day()))
-                        Image(systemName: "xmark").font(.system(size: 8, weight: .heavy))
-                    }
-                }
-                .buttonStyle(ChipButtonStyle())
-                .help("Show the whole week")
-            }
             if weekOffset != 0 {
                 Button("This week") { shiftWeek(-weekOffset) }
                     .buttonStyle(ChipButtonStyle())
@@ -251,19 +293,9 @@ struct RecentTab: View {
         withAnimation(.easeOut(duration: 0.15)) {
             weekOffset = min(0, weekOffset + delta)
             selectedDay = nil
+            client = nil
             openEntry = nil
         }
-    }
-
-    private func stat(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            CapsLabel(title)
-            Text(value).font(.system(size: 20, weight: .bold)).foregroundStyle(Theme.ink)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.cream))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
     }
 }
 
@@ -292,15 +324,15 @@ private struct EntryRow: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(isOpen ? Theme.cream : .clear).padding(.horizontal, -6))
         .contextMenu {
             Button("Start timer for this", action: onStart).disabled(!canStart)
-            if entry.isPending, let onEdit {
-                Button("Edit held entry…", action: onEdit)
+            if entry.editable, let onEdit {
+                Button("Edit before sending…", action: onEdit)
             } else if canEditRemote, let onEdit {
                 Button("Edit in Moxie…", action: onEdit)
             }
             if canEditRemote, let onDeleteInMoxie {
                 Button("Delete in Moxie…", role: .destructive, action: onDeleteInMoxie)
             }
-            if !fromMoxie {
+            if !fromMoxie && (entry.editable || entry.localOnly == true) {
                 Divider()
                 Button("Remove from this list", role: .destructive, action: onRemove)
             }
@@ -371,7 +403,7 @@ private struct EntryRow: View {
     /// Everything stored about the entry, with its actions.
     private var details: some View {
         VStack(alignment: .leading, spacing: 6) {
-            field("When", "\(entry.start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())) · \(entry.start.formatted(date: .omitted, time: .shortened)) – \(entry.end.formatted(date: .omitted, time: .shortened)) (\(DurationFormat.short(entry.duration)))")
+            field("When", "\(entry.start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())) · \(entry.start.formatted(date: .omitted, time: .shortened)) – \(entry.end.formatted(date: .omitted, time: .shortened)) (\(DurationFormat.short(entry.duration))\(entry.pauseNote.map { ", " + $0 } ?? ""))")
             field("Client", entry.draft.client?.name ?? "None yet")
             if let project = entry.draft.project { field("Project", project.name) }
             if let task = entry.draft.task { field("Task", task.name) }
@@ -385,8 +417,8 @@ private struct EntryRow: View {
             HStack(spacing: 6) {
                 Button("Start timer", action: onStart).buttonStyle(ChipButtonStyle()).disabled(!canStart)
                 if entry.isPending {
-                    if let onEdit { Button("Edit", action: onEdit).buttonStyle(ChipButtonStyle()) }
-                    Button("Review", action: onReview).buttonStyle(ChipButtonStyle())
+                    if entry.editable, let onEdit { Button("Edit", action: onEdit).buttonStyle(ChipButtonStyle()) }
+                    Button("Review and send", action: onReview).buttonStyle(ChipButtonStyle())
                 } else if canEditRemote, let onEdit {
                     Button("Edit", action: onEdit).buttonStyle(ChipButtonStyle())
                         .help("Edit this entry in Moxie. Already-invoiced entries can't be changed.")
@@ -404,7 +436,7 @@ private struct EntryRow: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(Theme.danger)
                         .help("Permanently delete this entry in Moxie. Can't be undone.")
-                } else if !fromMoxie {
+                } else if !fromMoxie && (entry.editable || entry.localOnly == true) {
                     Button(role: .destructive, action: onRemove) { Image(systemName: "trash") }
                         .buttonStyle(.plain)
                         .foregroundStyle(Theme.danger)

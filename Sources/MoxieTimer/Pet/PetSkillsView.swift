@@ -6,18 +6,21 @@ import SwiftUI
 final class PetSkillsWindow {
     static let shared = PetSkillsWindow()
     private var window: NSWindow?
+    private let navigation = PetSkillsNavigation()
 
-    func show() {
+    /// Opens on a skill, or where it was left.
+    func show(_ skill: String? = nil) {
+        if let skill { navigation.selection = skill }
         if window == nil {
             let model = AppModel.shared
-            let root = PetSkillsView()
+            let root = PetSkillsView(navigation: navigation)
                 .environment(model.petSkills)
                 .environment(model.petLines)
                 .environment(model.settings)
                 .environment(model.voice)
                 .environment(model.ai)
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
+                contentRect: NSRect(x: 0, y: 0, width: 980, height: 720),
                 styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false
             )
             window.title = "Pet Skills"
@@ -34,18 +37,29 @@ final class PetSkillsWindow {
     }
 }
 
+@MainActor @Observable
+final class PetSkillsNavigation {
+    var selection: String?
+}
+
 struct PetSkillsView: View {
     @Environment(PetSkillStore.self) private var skills
     @Environment(AppSettings.self) private var settings
-    @State private var selection: String?
+    @State private var navigation: PetSkillsNavigation
+    private var selection: String? {
+        get { navigation.selection }
+        nonmutating set { navigation.selection = newValue }
+    }
 
-    init(initial: String? = nil) {
-        _selection = State(initialValue: initial)
+    init(initial: String? = nil, navigation: PetSkillsNavigation? = nil) {
+        let navigation = navigation ?? PetSkillsNavigation()
+        if let initial { navigation.selection = initial }
+        _navigation = State(initialValue: navigation)
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar.frame(width: 250)
+            sidebar.frame(width: 270)
             Divider()
             if let id = selection, let skill = skills.skill(id) {
                 PetSkillEditor(original: skill, select: { selection = $0 }).id(id)
@@ -61,14 +75,36 @@ struct PetSkillsView: View {
         .onAppear { if selection == nil { selection = skills.persona()?.id ?? skills.personas.first?.id } }
     }
 
+    /// Fills placeholders with sample values for the preview.
+    static func sample(_ template: String) -> String {
+        template
+            .replacingOccurrences(of: "{task}", with: "the client proposal")
+            .replacingOccurrences(of: "{app}", with: "YouTube")
+            .replacingOccurrences(of: "{level}", with: "4")
+            .replacingOccurrences(of: "{streak}", with: "3")
+            .replacingOccurrences(of: "{pet}", with: "Fox")
+            .replacingOccurrences(of: "{name}", with: AppModel.shared.settings.petName)
+    }
+
+    /// Only skills with empty areas get a mark; the rest are complete.
+    @ViewBuilder private func missing(_ skill: PetSkill) -> some View {
+        let count = skills.emptyGroups(skill).count
+        if count > 0 {
+            Text("\(count) empty").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.onBreak)
+                .help("\(count) \(count == 1 ? "area has" : "areas have") no lines yet")
+        }
+    }
+
     private var sidebar: some View {
         VStack(spacing: 0) {
-            List(selection: $selection) {
+            List(selection: $navigation.selection) {
                 Section("Personas") {
                     ForEach(skills.personas) { persona in
                         HStack {
+                            Image(systemName: PersonalityPanel.icon(persona)).font(.system(size: 11)).foregroundStyle(Theme.navy).frame(width: 16)
                             Text(persona.name).foregroundStyle(persona.enabled ? .primary : .secondary)
                             Spacer()
+                            missing(persona)
                             if skills.persona()?.id == persona.id {
                                 Text(settings.petPersonaRotate ? "Today" : "Active")
                                     .font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
@@ -88,6 +124,7 @@ struct PetSkillsView: View {
                                 Text(rule.condition?.title ?? "No condition").font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
+                            missing(rule)
                             if selection == rule.id {
                                 Button { skills.move(rule, by: -1) } label: { Image(systemName: "chevron.up") }
                                     .buttonStyle(.borderless).disabled(index == 0).help("Higher priority")
@@ -165,6 +202,8 @@ private struct PetSkillEditor: View {
             Divider()
             footer
         }
+        // Lines filled in from the Skills page: take them over, unless you're in the middle of editing.
+        .onChange(of: original) { old, new in if cleaned(draft) == old { draft = new } }
         .onDisappear { if changed { saveDraft() } }
     }
 
@@ -235,22 +274,61 @@ private struct PetSkillEditor: View {
     }
 
     private var examplesSection: some View {
-        field("Example lines", note: "One per line. Said as written when there's no AI line, and shown to the AI as samples of the style. Placeholders: {task}, {streak}, {level}; {app} only in drifting lines. Voice tags: [joyful] at the start, [laugh] anywhere, [stress: word].") {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(PetMomentGroup.allCases) { group in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(group.title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                        textEditor(Binding(
-                            get: { (draft.examples[group] ?? []).joined(separator: "\n") },
-                            set: { text in
-                                let lines = text.components(separatedBy: "\n")
-                                draft.examples[group] = lines.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty } ? nil : lines
-                            }
-                        ), minHeight: 52)
-                    }
+        let empty = skills.emptyGroups(draft)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("What it says").font(.system(size: 13, weight: .semibold))
+                Label(empty.isEmpty ? "All \(PetMomentGroup.allCases.count) areas filled" : "\(empty.count) of \(PetMomentGroup.allCases.count) areas are empty",
+                      systemImage: empty.isEmpty ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                    .font(.system(size: 12)).foregroundStyle(empty.isEmpty ? Theme.running : Theme.onBreak)
+                Spacer()
+                if !empty.isEmpty {
+                    Button(empty.count == 1 ? "Fill the empty area" : "Fill the empty areas") { draft = skills.filled(draft) }
+                        .help("Puts ready-made lines in the empty areas. Lines you wrote stay as they are.")
                 }
             }
+            Text("One line each. Said as written when there's no AI line, and shown to the AI as samples of the style. Placeholders: {task}, {streak}, {level}; {app} only in drifting lines. Voice tags: [joyful] at the start, [laugh] anywhere, [stress: word].")
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ForEach(PetMomentGroup.allCases) { group in area(group) }
         }
+    }
+
+    private func area(_ group: PetMomentGroup) -> some View {
+        let lines = (draft.examples[group] ?? []).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 7) {
+                Text(group.title).font(.system(size: 12, weight: .bold))
+                Text(lines.isEmpty ? "Empty" : "\(lines.count) \(lines.count == 1 ? "line" : "lines")")
+                    .font(.system(size: 11, weight: lines.isEmpty ? .bold : .regular)).foregroundStyle(lines.isEmpty ? AnyShapeStyle(Theme.onBreak) : AnyShapeStyle(.secondary))
+                Spacer()
+                if lines.isEmpty {
+                    Button("Fill it") {
+                        let full = skills.filled(draft)
+                        draft.examples[group] = full.examples[group]
+                    }.controlSize(.small)
+                } else {
+                    Button { if let line = lines.randomElement() { voice.preview(PetSkillsView.sample(line)) } } label: { Label("Hear one", systemImage: "play.fill") }
+                        .controlSize(.small)
+                }
+            }
+            textEditor(Binding(
+                get: { (draft.examples[group] ?? []).joined(separator: "\n") },
+                set: { text in
+                    let lines = text.components(separatedBy: "\n")
+                    draft.examples[group] = lines.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty } ? nil : lines
+                }
+            ), minHeight: 52)
+            if !isPersona, !draft.reaches(group) {
+                HStack(spacing: 6) {
+                    Image(systemName: "moon.zzz").font(.system(size: 10))
+                    Text("Not used: this rule is off for “\(group.title)”.")
+                    Button("Turn it on") { draft.moments = PetEvent.allCases.filter { draft.moments.contains($0) || group.events.contains($0) } }.buttonStyle(.link)
+                }.font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 9).fill(Color.secondary.opacity(0.07)))
+        .overlay { if lines.isEmpty { RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.onBreak.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) } }
     }
 
     private var previewSection: some View {
@@ -266,11 +344,11 @@ private struct PetSkillEditor: View {
                 }
                 ForEach(Array(preview.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .top, spacing: 8) {
-                        Button { voice.speak(Self.sample(item.1)) } label: { Image(systemName: "speaker.wave.2") }
+                        Button { voice.speak(PetSkillsView.sample(item.1)) } label: { Image(systemName: "speaker.wave.2") }
                             .buttonStyle(.borderless).help("Hear it")
                         VStack(alignment: .leading, spacing: 1) {
                             Text(item.0.title).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-                            Text(PetSpeech.display(Self.sample(item.1))).font(.system(size: 12)).textSelection(.enabled)
+                            Text(PetSpeech.display(PetSkillsView.sample(item.1))).font(.system(size: 12)).textSelection(.enabled)
                         }
                     }
                 }
@@ -337,17 +415,6 @@ private struct PetSkillEditor: View {
         var skill = skill
         skill.examples = skill.examples.mapValues { $0.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
         return skill
-    }
-
-    /// Fills placeholders with sample values for the preview.
-    static func sample(_ template: String) -> String {
-        template
-            .replacingOccurrences(of: "{task}", with: "the client proposal")
-            .replacingOccurrences(of: "{app}", with: "YouTube")
-            .replacingOccurrences(of: "{level}", with: "4")
-            .replacingOccurrences(of: "{streak}", with: "3")
-            .replacingOccurrences(of: "{pet}", with: "Fox")
-            .replacingOccurrences(of: "{name}", with: AppModel.shared.settings.petName)
     }
 
     private func field<Content: View>(_ title: String, note: String?, @ViewBuilder content: () -> Content) -> some View {

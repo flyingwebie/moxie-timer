@@ -213,6 +213,8 @@ struct TimerEvent: Decodable {
 
 /// A lightweight reference to a Moxie record, persisted with drafts and history.
 struct Ref: Codable, Hashable {
+    static let unresolvedName = "Name unavailable"
+    var unresolved: Bool { name == Self.unresolvedName }
     var id: String
     var name: String
 }
@@ -235,13 +237,24 @@ struct EntryDraft: Codable, Hashable {
         return task?.name ?? ticket?.name ?? (note.isEmpty ? (project?.name ?? client?.name ?? "Untitled") : note)
     }
 
+    /// True when the timer has no task, ticket, project, client, or notes — displays as "Untitled".
+    var needsAssignmentReview: Bool {
+        (ticket != nil && (task != nil || project != nil)) ||
+            [client, project, task, ticket].contains { $0?.unresolved == true }
+    }
+
+    var isUntitled: Bool {
+        task == nil && ticket == nil && project == nil && client == nil
+            && notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var isBillable: Bool {
         get { billable ?? true }
         set { billable = newValue }
     }
 
     mutating func setClient(_ newValue: Ref?) {
-        guard newValue != client else { return }
+        guard newValue?.id != client?.id else { client = newValue; return }
         client = newValue
         project = nil
         task = nil
@@ -249,9 +262,37 @@ struct EntryDraft: Codable, Hashable {
     }
 
     mutating func setProject(_ newValue: Ref?) {
-        guard newValue != project else { return }
+        guard newValue?.id != project?.id else { project = newValue; return }
         project = newValue
+        if newValue != nil { ticket = nil }
         task = nil
+    }
+
+    mutating func setTicket(_ value: Ref?) {
+        ticket = value
+        if value != nil { project = nil; task = nil }
+    }
+
+    mutating func setTask(_ value: Ref?) {
+        task = value
+        if value != nil { ticket = nil }
+    }
+
+    mutating func assignLinks(from destination: EntryDraft) {
+        client = destination.client
+        project = destination.ticket == nil ? destination.project : nil
+        task = destination.ticket == nil ? destination.task : nil
+        ticket = destination.ticket
+    }
+
+    var destination: String {
+        let components = [client, project, task, ticket].compactMap { $0?.name }
+        return components.isEmpty ? "Unassigned" : components.joined(separator: " › ")
+    }
+
+    func sameAssignment(as other: EntryDraft) -> Bool {
+        [client, project, task, ticket].map { $0?.id } == [other.client, other.project, other.task, other.ticket].map { $0?.id }
+            && isBillable == other.isBillable
     }
 
     /// The Moxie create endpoint has no ticket field, so the ticket is folded into the notes.
@@ -285,11 +326,20 @@ struct LoggedEntry: Codable, Identifiable, Hashable {
 
     var excludedIdle: [DateInterval]?
     var needsVerification: Bool?
+    var mirrorStop: MirrorStop?
     var allocation: AllocationSource?
     var localOnly: Bool?
+    /// Seconds Moxie says this entry was paused. Moxie doesn't say when. Time held here has none: a pause splits it.
+    var paused: TimeInterval?
     var isPending: Bool { pending == true }
+    var needsDurationReview: Bool { end.wholeSecond <= start.wholeSecond }
     var hasCategory: Bool { draft.client != nil || draft.standaloneID != nil }
-    var duration: TimeInterval { end.timeIntervalSince(start) }
+    var hasPauses: Bool { (paused ?? 0) > 0 }
+    /// Time worked: start to end without the pauses. For the full stretch use `interval`.
+    var duration: TimeInterval {
+        let span = end.timeIntervalSince(start)
+        return hasPauses ? max(0, span - (paused ?? 0)) : span
+    }
     /// Billable state as Moxie stored it, falling back to what was requested.
     var isBillable: Bool { moxieBillable ?? draft.isBillable }
 }

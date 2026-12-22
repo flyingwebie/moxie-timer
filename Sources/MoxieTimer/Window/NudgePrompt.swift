@@ -35,6 +35,7 @@ final class NudgePromptController {
             .environment(model.settings)
             .environment(model.inbox)
             .environment(model.focus)
+            .environment(model.timer)
         let host = NSHostingView(rootView: root)
         panel.contentView = host
         self.panel = panel
@@ -63,43 +64,59 @@ struct NudgePromptView: View {
     @Environment(WidgetUI.self) private var ui
     @Environment(PetStore.self) private var pet
     @Environment(AppSettings.self) private var settings
+    @Environment(TaskInbox.self) private var inbox
+    @Environment(TimerStore.self) private var timer
+    @Environment(\.accessibilityReduceMotion) private var still
     let close: () -> Void
 
     var body: some View {
         let drift = activity.promptKind == .drift
         let since = activity.untrackedSince ?? Date.now
         let time = since.formatted(date: .omitted, time: .shortened)
-        VStack(spacing: 12) {
-            HStack {
-                if settings.petEnabled { PetPortrait(size: 66) }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(pet.question(drift ? .change : .missed) ?? (drift ? "Still on this task?" : "Did that time count?"))
-                        .font(.system(size: 16, weight: .bold)).fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .center, spacing: 0) {
+            if settings.petEnabled {
+                PetPortrait(size: 148, mode: still ? .still : drift ? .worried : .talk)
+                    .padding(.top, 40).padding(.trailing, 2)
+            }
+            ComicBubble(tail: settings.petEnabled ? .leading(86) : .none, tint: drift ? Theme.onBreak : Theme.navy, padding: 18) {
+                VStack(alignment: .leading, spacing: 13) {
+                    HStack(alignment: .top) {
+                        ComicText(pet.question(drift ? .change : .missed) ?? (drift ? "Still on this task?" : "Did that time count?"), size: 19)
+                        Spacer(minLength: 8)
+                        CircleIconButton(systemName: "xmark", size: 24, help: "Dismiss") { dismiss(drift) }
+                    }
                     Text(drift ? "\(activity.driftLabel ?? "Another task") for 3 minutes. Your timers are still running." :
-                            "Activity since \(time). You can adjust the start.").foregroundStyle(Theme.muted)
+                            "You’ve been active since \(time). You can still change the start.")
+                        .font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                    if !drift, let job { NextJobRow(job: job) }
+                    HStack(spacing: 7) {
+                        if drift {
+                            Button("Back to task") { activity.backToWork(dropDrift: false); close() }.buttonStyle(ComicButtonStyle(filled: true))
+                            Button("Switch task") { activity.allowForWork(); close(); ui.compose() }.buttonStyle(ComicButtonStyle())
+                            Button("This is work") { dismiss(true) }.buttonStyle(ComicButtonStyle())
+                        } else {
+                            Button("Track from \(time)") { track(job?.draft, since: since) }.buttonStyle(ComicButtonStyle(filled: true))
+                            Button("Start now") { activity.acceptedSuggestion(); close(); ui.compose(job?.draft ?? EntryDraft()) }.buttonStyle(ComicButtonStyle())
+                            Button("Skip") { dismiss(false) }.buttonStyle(ComicButtonStyle())
+                        }
+                    }.lineLimit(1)
                 }
-                Spacer()
-                CircleIconButton(systemName: "xmark", size: 25, help: "Dismiss") { dismiss(drift) }
-            }
-            HStack {
-                if drift {
-                    Button("Back to task") { activity.backToWork(dropDrift: false); close() }.buttonStyle(PrimaryButtonStyle())
-                    Button("Switch task") { activity.allowForWork(); close(); ui.compose() }.buttonStyle(ChipButtonStyle())
-                    Button("This is work") { dismiss(true) }.buttonStyle(ChipButtonStyle())
-                } else {
-                    Button("Track from \(time)") {
-                        let suggested = activity.suggestion?.choice
-                        activity.acceptedSuggestion()
-                        close()
-                        ui.compose(EntryDraft(client: suggested?.client, project: suggested?.project), since: since)
-                    }.buttonStyle(PrimaryButtonStyle())
-                    Button("Start now") { activity.acceptedSuggestion(); close(); ui.compose() }.buttonStyle(ChipButtonStyle())
-                    Button("Skip") { dismiss(false) }.buttonStyle(ChipButtonStyle())
-                }
-            }
+            }.frame(width: 408)
         }
-        .padding(18).frame(width: 440).foregroundStyle(Theme.ink).background(.white, in: .rect(cornerRadius: 20))
-        .shadow(color: .black.opacity(0.18), radius: 12, y: 6).padding(18).onExitCommand { dismiss(drift) }
+        .padding(18).onExitCommand { dismiss(drift) }
+    }
+
+    /// A likely job for the untracked time: only offered when no project was recognised from the app in use.
+    private var job: NextJob? {
+        guard activity.suggestion == nil else { return nil }
+        return NextJob.list(timer: timer, inbox: inbox, now: .now).first { $0.clock == nil }
+    }
+
+    private func track(_ draft: EntryDraft?, since: Date) {
+        let suggested = activity.suggestion?.choice
+        activity.acceptedSuggestion()
+        close()
+        ui.compose(suggested.map { EntryDraft(client: $0.client, project: $0.project) } ?? draft ?? EntryDraft(), since: since)
     }
 
     private func dismiss(_ drift: Bool) {

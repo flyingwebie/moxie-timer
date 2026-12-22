@@ -27,6 +27,9 @@ struct PetSkill: Identifiable, Equatable {
 
     func affects(_ event: PetEvent) -> Bool { kind == .persona || moments.contains(event) }
 
+    /// Whether lines written for an area can ever be said.
+    func reaches(_ group: PetMomentGroup) -> Bool { kind == .persona || group.events.contains(where: moments.contains) }
+
     /// Example lines that fit a moment (placeholders checked).
     func examples(for event: PetEvent) -> [String] {
         (examples[PetMomentGroup(event)] ?? []).filter { PetLineLibrary.isUsable($0, for: event) }
@@ -35,7 +38,7 @@ struct PetSkill: Identifiable, Equatable {
 
 /// Groups of moments that example lines are written for, so a line is never said at the wrong time.
 enum PetMomentGroup: String, CaseIterable, Identifiable {
-    case hello, praise, drift, breaks, comeback
+    case hello, praise, drift, breaks, comeback, missed, change, check, focus, review, win, next
     var id: String { rawValue }
 
     init(_ event: PetEvent) {
@@ -48,8 +51,31 @@ enum PetMomentGroup: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The reactions a situation rule has to be on for, before these lines are used.
+    var events: [PetEvent] {
+        let direct = PetEvent.allCases.filter { PetMomentGroup($0) == self }
+        guard direct.isEmpty else { return direct }
+        switch self {
+        case .missed: return [Moment.missed.skillEvent]
+        case .change: return [Moment.change.skillEvent]
+        case .check: return [Moment.check.skillEvent]
+        case .focus: return [Moment.focus.skillEvent]
+        case .review: return [Moment.review.skillEvent]
+        case .win: return [Moment.win.skillEvent]
+        case .next: return [Moment.next.skillEvent]
+        default: return []
+        }
+    }
+
     var title: String {
         switch self {
+        case .missed: return "Missed timer"
+        case .change: return "Task switch"
+        case .check: return "Check-in"
+        case .focus: return "Focus finished"
+        case .review: return "Time review"
+        case .win: return "Quest complete"
+        case .next: return "Next job"
         case .hello: return "Saying hello"
         case .praise: return "Praise"
         case .drift: return "Drifting / timer off"

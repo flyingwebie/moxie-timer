@@ -122,7 +122,14 @@ final class PetVoice {
     private(set) var localState: LocalState = .unknown
     /// Recent output of the installer, for Settings.
     private(set) var installLog = ""
-    private(set) var isSpeaking = false
+    private(set) var isSpeaking = false {
+        didSet {
+            guard isSpeaking != oldValue else { return }
+            if isSpeaking { others.lower() } else { others.restore() }
+        }
+    }
+    /// Music and other apps, turned down while it talks.
+    @ObservationIgnored let others: OtherAudio
     private(set) var isGenerating = false
     private(set) var lastError: String?
 
@@ -147,8 +154,9 @@ final class PetVoice {
     @ObservationIgnored private var installingEngine: Engine?
 
 
-    init(settings: AppSettings, ai: AIService) {
+    init(settings: AppSettings, ai: AIService, others: OtherAudio? = nil) {
         self.settings = settings
+        self.others = others ?? OtherAudio(settings: settings)
         self.ai = ai
         let delegate = SynthDelegate(onStart: { [weak self] utterance in
             guard let self, self.pendingUtterances[utterance] != nil else { return }
@@ -236,6 +244,31 @@ final class PetVoice {
         if automatic != nil && !allowed { stop() }
     }
 
+    func previewSystem(_ text: String) {
+        guard !inCall() else { return }
+        stop()
+        speakWithSystem(text)
+    }
+
+    var playbackStatus: String {
+        if inCall() { return "Silent during calls" }
+        if isSpeaking { return "Speaking" }
+        if isGenerating { return "Preparing audio…" }
+        if engine == .off || settings.prompts.frequency == .text { return "Text only" }
+        if settings.petVoiceVolume == 0 { return "Volume is zero" }
+        if onBreak() { return "Silent during breaks" }
+        if settings.prompts.silent(at: .now) { return "Muted or in quiet hours" }
+        if engine.isLocal {
+            switch localState {
+            case .failed, .notInstalled: return "Voice unavailable · Try a Mac voice"
+            case .unknown, .loading, .installing: return "Preparing voice…"
+            case .installed: return "Ready to load"
+            case .ready: break
+            }
+        }
+        return "Ready"
+    }
+
     func preview(_ text: String) {
         guard !inCall() else { return }
         if engine == .off { stop(); speakWithSystem(text) } else { speak(text) }
@@ -285,8 +318,10 @@ final class PetVoice {
             ?? AVSpeechSynthesisVoice(language: Locale.preferredLanguages.first)
         let tone = Self.systemTone(for: PetSpeech.emotion(of: text))
         let segments = PetSpeech.plainSegments(PetSpeech.spoken(text))
+        let headStart = others.headStart
         for (index, segment) in segments.enumerated() {
             let utterance = AVSpeechUtterance(string: segment)
+            if index == 0 { utterance.preUtteranceDelay = headStart }
             utterance.voice = voice
             let rate = AVSpeechUtteranceDefaultSpeechRate * Float(settings.petVoiceSpeed * tone.rate)
             utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, rate))
@@ -611,11 +646,12 @@ final class PetVoice {
         timePitch.pitch = Float(settings.petVoicePitch * 100)
         player.volume = Float(settings.petVoiceVolume)
         if !engine.isRunning { try engine.start() }
+        let headStart = others.headStart
         isSpeaking = true
         let mine = generation
         // Silence around the line: the output needs a moment to wake up, and the pitch unit and the device still hold
         // the last part of the line when the player has handed it over, so pausing at once cut the ending off.
-        player.scheduleBuffer(Self.silence(Self.leadIn, format: file.processingFormat))
+        player.scheduleBuffer(Self.silence(Self.leadIn + headStart, format: file.processingFormat))
         player.scheduleFile(file, at: nil)
         player.scheduleBuffer(Self.silence(Self.tail, format: file.processingFormat), at: nil, options: [],
                               completionCallbackType: .dataPlayedBack) { [weak self] _ in

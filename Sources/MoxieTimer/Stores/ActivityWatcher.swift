@@ -110,8 +110,11 @@ final class ActivityWatcher {
         }
         suggestion = context.flatMap { learner.suggest(for: $0) }
         var distraction = context.flatMap(distractionLabel)
-        if let suggested = suggestion?.choice.project, let project = work?.draft.project, suggested.id != project.id {
-            distraction = suggested.name
+        // Only treat another project as drift when a specific window-title keyword matched,
+        // never from generic app-only heuristics (e.g. Chrome/VS Code used across multiple clients).
+        if let suggestion, suggestion.isWindowSpecific, let project = work?.draft.project,
+           suggestion.choice.project.id != project.id {
+            distraction = suggestion.choice.project.name
         }
         if driftLabel != distraction { resetDrift() }
         if allowedLabel != distraction { allowedLabel = nil }
@@ -254,7 +257,7 @@ final class ActivityWatcher {
 
     // MARK: Not-tracking reminder
 
-    private func checkTracking(now: Date, idle: TimeInterval, tracking: Bool) {
+    func checkTracking(now: Date, idle: TimeInterval, tracking: Bool) {
         let onBreak: Bool = {
             guard let phase = focus.block?.phase else { return false }
             return phase == .breakDue || phase == .onBreak || phase == .breakOver
@@ -316,8 +319,15 @@ final class ActivityWatcher {
 
     func applySuggestion() {
         guard let suggestion else { return }
-        timer.draft.setClient(suggestion.choice.client)
-        timer.draft.setProject(suggestion.choice.project)
+        var updated = timer.draft
+        guard updated.standaloneID == nil else { return }
+        updated.setClient(suggestion.choice.client)
+        updated.setProject(suggestion.choice.project)
+        if let item = timer.selected {
+            timer.reassign(item.id, from: item.draft, to: updated)
+        } else {
+            timer.draft = updated
+        }
     }
 
     // MARK: End-of-day review

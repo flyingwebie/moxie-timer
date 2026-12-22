@@ -53,7 +53,7 @@ struct EntryFields: View {
                     disabled: draft.project == nil,
                     onOpen: { if let p = draft.project { await catalog.loadTasks(for: p) } },
                     onRefresh: { if let p = draft.project { await catalog.loadTasks(for: p, force: true) } },
-                    onSelect: { task in draft.task = task.map { Ref(id: $0.id, name: $0.name) } }
+                    onSelect: { task in draft.setTask(task.map { Ref(id: $0.id, name: $0.name) }) }
                 )
             }
             row("Ticket", onAdd: { addingTicket = true }, adding: $addingTicket, form: { NewTicketForm(draft: $draft) { addingTicket = false } }) {
@@ -67,7 +67,7 @@ struct EntryFields: View {
                     disabled: draft.client == nil,
                     onOpen: { if let c = draft.client { await catalog.loadTickets(for: c) } },
                     onRefresh: { if let c = draft.client { await catalog.loadTickets(for: c, force: true) } },
-                    onSelect: { ticket in draft.ticket = ticket.map { Ref(id: $0.id, name: $0.title) } }
+                    onSelect: { ticket in draft.setTicket(ticket.map { Ref(id: $0.id, name: $0.title) }) }
                 )
             }
             if showNotes { row("Notes", divider: false) {
@@ -96,6 +96,10 @@ struct EntryFields: View {
 
             if !labelled { Divider() }
             billableRow
+            if draft.needsAssignmentReview {
+                Label("Check the client and links before sending.", systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(Theme.danger)
+            }
 
             if let error = catalog.lastError {
                 ErrorBanner(message: error) { catalog.lastError = nil }
@@ -163,7 +167,21 @@ struct EntryFields: View {
             }
             .padding(.bottom, 12)
         } else {
-            content()
+            HStack(spacing: 6) {
+                content()
+                if let onAdd {
+                    Button(action: onAdd) {
+                        Image(systemName: "plus.circle")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.navy)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("New \(label.lowercased()) in Moxie")
+                    .popover(isPresented: adding, arrowEdge: .trailing, content: form)
+                }
+            }
             if divider { Divider() }
         }
     }
@@ -231,13 +249,16 @@ struct SearchPicker<Item: Identifiable & Hashable>: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? 0.55 : 1)
-        .popover(isPresented: $isOpen, arrowEdge: .bottom) {
-            PickerList(
-                placeholder: placeholder, items: items, title: title, badge: badge,
-                selection: selection, isLoading: isLoading, onRefresh: onRefresh
-            ) { item in
-                onSelect(item)
-                isOpen = false
+        // Anchored to the start of the row, so the list opens under the field rather than mid-window.
+        .background(alignment: .leading) {
+            Color.clear.frame(maxWidth: PickerMetrics.width).popover(isPresented: $isOpen, arrowEdge: .bottom) {
+                PickerList(
+                    placeholder: placeholder, items: items, title: title, badge: badge,
+                    selection: selection, isLoading: isLoading, onRefresh: onRefresh
+                ) { item in
+                    onSelect(item)
+                    isOpen = false
+                }
             }
         }
     }
@@ -319,6 +340,80 @@ struct SearchChip<Item: Identifiable & Hashable>: View {
     }
 }
 
+private enum PickerMetrics { static let width: CGFloat = 300 }
+
+/// A search field that takes the cursor as soon as it appears. SwiftUI's focus state is ignored in a popover
+/// opened from a panel that isn't active, so this claims the keyboard through AppKit.
+struct SearchField: NSViewRepresentable {
+    let prompt: String
+    @Binding var text: String
+    var onMove: (Int) -> Void = { _ in }
+    var onSubmit: () -> Void = {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> Field {
+        let field = Field()
+        field.placeholderString = prompt
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 13)
+        field.cell?.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.delegate = context.coordinator
+        field.setAccessibilityLabel(prompt)
+        return field
+    }
+
+    func updateNSView(_ field: Field, context: Context) {
+        context.coordinator.parent = self
+        if field.stringValue != text { field.stringValue = text }
+    }
+
+    final class Field: NSTextField {
+        private var claimed = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil, !claimed else { return }
+            claim(attempts: 12)
+        }
+
+        /// The popover can finish opening a moment after its content does, so try again until typing works.
+        private func claim(attempts: Int) {
+            guard !claimed, attempts > 0 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (attempts == 12 ? 0 : 0.05)) { [weak self] in
+                guard let self, let window = self.window else { return }
+                window.makeKey()
+                // The panel can take keys without activating the app. Only step forward if macOS refuses that.
+                if attempts < 10, !window.isKeyWindow, !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+                if self.currentEditor() == nil { window.makeFirstResponder(self) }
+                if window.isKeyWindow, self.currentEditor() != nil { self.claimed = true } else { self.claim(attempts: attempts - 1) }
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: SearchField
+        init(_ parent: SearchField) { self.parent = parent }
+
+        func controlTextDidChange(_ note: Notification) {
+            if let field = note.object as? NSTextField { parent.text = field.stringValue }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            switch selector {
+            case #selector(NSResponder.moveDown(_:)): parent.onMove(1)
+            case #selector(NSResponder.moveUp(_:)): parent.onMove(-1)
+            case #selector(NSResponder.insertNewline(_:)): parent.onSubmit()
+            default: return false
+            }
+            return true
+        }
+    }
+}
+
 private struct PickerList<Item: Identifiable & Hashable>: View {
     let placeholder: String
     let items: [Item]
@@ -330,7 +425,8 @@ private struct PickerList<Item: Identifiable & Hashable>: View {
     let onSelect: (Item?) -> Void
 
     @State private var query = ""
-    @FocusState private var searchFocused: Bool
+    /// Row the arrow keys are on. Return picks it.
+    @State private var highlighted = 0
 
     private var filtered: [Item] {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -342,10 +438,11 @@ private struct PickerList<Item: Identifiable & Hashable>: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-                TextField("Search…", text: $query)
-                    .textFieldStyle(.plain)
-                    .focused($searchFocused)
-                    .onSubmit { if let first = filtered.first { onSelect(first) } }
+                SearchField(prompt: "Search…", text: $query) { step in
+                    highlighted = min(max(0, highlighted + step), max(0, filtered.count - 1))
+                } onSubmit: {
+                    if filtered.indices.contains(highlighted) { onSelect(filtered[highlighted]) }
+                }.frame(height: 18)
                 if isLoading {
                     ProgressView().controlSize(.small)
                 } else {
@@ -358,13 +455,16 @@ private struct PickerList<Item: Identifiable & Hashable>: View {
             .padding(10)
             Divider()
 
-            ScrollView {
+            ScrollViewReader { reader in ScrollView {
+                let rows = filtered
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if selection != nil {
                         option(label: "Clear (\(placeholder.lowercased()))", badge: nil, isSelected: false, muted: true) { onSelect(nil) }
                     }
-                    ForEach(filtered) { item in
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
                         option(label: title(item), badge: badge(item), isSelected: title(item) == selection) { onSelect(item) }
+                            .background(index == highlighted ? Theme.lavender : .clear, in: .rect(cornerRadius: 6))
+                            .id(item.id)
                     }
                     if filtered.isEmpty && !isLoading {
                         Text(items.isEmpty ? "Nothing found in Moxie" : "No matches")
@@ -375,10 +475,13 @@ private struct PickerList<Item: Identifiable & Hashable>: View {
                 }
                 .padding(4)
             }
-            .frame(height: min(320, CGFloat(max(filtered.count, 1)) * 32 + 16))
+            .frame(height: min(320, CGFloat(max(filtered.count, 1) + (selection == nil ? 0 : 1)) * 32 + 16))
+            .onChange(of: highlighted) { _, index in
+                if filtered.indices.contains(index) { reader.scrollTo(filtered[index].id) }
+            } }
         }
-        .frame(width: 300)
-        .onAppear { searchFocused = true }
+        .frame(width: PickerMetrics.width)
+        .onChange(of: query) { highlighted = 0 }
     }
 
     private func option(label: String, badge: String?, isSelected: Bool, muted: Bool = false, action: @escaping () -> Void) -> some View {
@@ -493,7 +596,7 @@ struct NewTicketForm: View {
                 client: linkClient ? draft.client : nil
             )
             settings.ticketDefaultType = trimmedType
-            draft.ticket = Ref(id: ticket.id, name: ticket.title)
+            draft.setTicket(Ref(id: ticket.id, name: ticket.title))
             close()
         } catch {
             self.error = error.localizedDescription
@@ -558,7 +661,7 @@ struct NewTaskForm: View {
             let client = linkClient ? draft.client : nil
             let project = linkClient && linkProject ? draft.project : nil
             let task = try await inbox.create(name: trimmed, client: client, project: project, due: nil)
-            draft.task = Ref(id: task.id, name: task.name)
+            draft.setTask(Ref(id: task.id, name: task.name))
             close()
         } catch {
             self.error = error.localizedDescription

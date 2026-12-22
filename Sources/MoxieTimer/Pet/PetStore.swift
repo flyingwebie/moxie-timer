@@ -49,9 +49,22 @@ enum PetSpecies: String, CaseIterable, Identifiable {
 }
 
 /// Things the pet can wear; unlocked by level.
+/// In the order they unlock: "Automatic" wears the last one earned.
 enum PetAccessory: String, CaseIterable, Identifiable {
-    case none, sparkle, bow, sprout, beanie, scarf, crown, halo
+    case none, sparkle, bow, sprout, glasses, beanie, flower, scarf, bowtie, crown, party, shades, medal, wizard, halo
     var id: String { rawValue }
+
+    /// Where it sits on the pet.
+    enum Slot: String, CaseIterable { case head = "Hats & hair", face = "Glasses", neck = "Neck", magic = "Magic" }
+
+    var slot: Slot {
+        switch self {
+        case .bow, .sprout, .beanie, .flower, .crown, .party, .wizard: return .head
+        case .glasses, .shades: return .face
+        case .scarf, .bowtie, .medal: return .neck
+        case .none, .sparkle, .halo: return .magic
+        }
+    }
 
     var unlockLevel: Int {
         switch self {
@@ -59,14 +72,31 @@ enum PetAccessory: String, CaseIterable, Identifiable {
         case .sparkle: return 2
         case .bow: return 3
         case .sprout: return 4
+        case .glasses: return 5
         case .beanie: return 6
+        case .flower: return 7
         case .scarf: return 8
+        case .bowtie: return 9
         case .crown: return 10
+        case .party: return 11
+        case .shades: return 12
+        case .medal: return 13
+        case .wizard: return 14
         case .halo: return 15
         }
     }
 
-    var title: String { rawValue == "none" ? "Nothing" : rawValue.capitalized }
+    var title: String {
+        switch self {
+        case .none: return "Nothing"
+        case .flower: return "Flower crown"
+        case .bowtie: return "Bow tie"
+        case .party: return "Party hat"
+        case .shades: return "Sunglasses"
+        case .wizard: return "Wizard hat"
+        default: return rawValue.capitalized
+        }
+    }
 }
 
 /// The blob spirit next to the pill: reacts to focus and drift, keeps a daily mood and levels up with XP.
@@ -86,6 +116,11 @@ final class PetStore {
         /// Pets earned so far (raw values). Nil in state from older versions.
         var unlocked: [String]?
         var bestStreak: Int?
+        /// Quests finished per day (raw values), for the last weeks.
+        var quests: [String: [String]]?
+        /// Days the main quest was finished, and weeks whose chest was opened.
+        var mainDays: [String]?
+        var chests: [String]?
     }
 
     private struct Snapshot {
@@ -102,6 +137,36 @@ final class PetStore {
     private(set) var expression: Expression = .idle
     private(set) var line: String?
     private(set) var lineIsDrift = false
+    /// While it's saying something: the pet bobs along with its words.
+    private(set) var talking = false
+    @ObservationIgnored private var talkUntil: Date = .distantPast
+
+    /// How the animated pet should move right now.
+    var motion: PetMotion.Mode {
+        if rewardVisible || expression == .celebrating { return .cheer }
+        if talking || expression == .happy { return .talk }
+        switch expression {
+        case .worried, .upset: return .worried
+        case .sleeping: return .sleep
+        case .focused: return .work
+        default: return .idle
+        }
+    }
+
+    private func startTalking(_ text: String) {
+        talking = true
+        talkUntil = Date.now.addingTimeInterval(max(2.5, Double(text.split(separator: " ").count) * 0.35))
+    }
+
+    var moodWord: String {
+        switch mood {
+        case 85...: return "Thrilled"
+        case 70..<85: return "Happy"
+        case 50..<70: return "Content"
+        case 30..<50: return "A bit low"
+        default: return "Sad"
+        }
+    }
 
     var level: Int { Self.level(forXP: xp) }
     var progressToNext: Double {
@@ -187,7 +252,6 @@ final class PetStore {
     @ObservationIgnored private var transient: (expression: Expression, until: Date)?
     @ObservationIgnored private var lineUntil: Date = .distantPast
     @ObservationIgnored private var lastLineAt: Date = .distantPast
-    @ObservationIgnored private var lastAIAt: Date = .distantPast
     /// The next line for each moment, written (and voiced) ahead of time.
     @ObservationIgnored private var upNext: [PetEvent: Prepared] = [:]
     @ObservationIgnored private var prepareTask: Task<Void, Never>?
@@ -234,6 +298,11 @@ final class PetStore {
         }
         bestStreak = state.bestStreak ?? 0
         rewardDay = state.rewardDay ?? ""
+        questLog = state.quests ?? [:]
+        // Before the quest board, only the last day with a reward was kept.
+        mainDays = state.mainDays ?? (rewardDay.isEmpty ? [] : [rewardDay])
+        chests = state.chests ?? []
+        if questLog.isEmpty, !rewardDay.isEmpty { questLog[rewardDay] = [settings.quest.rawValue] }
         if let saved = state.unlocked {
             unlockedSpecies = Set(saved.compactMap(PetSpecies.init(rawValue:))).union([.blob])
         } else {
@@ -276,20 +345,101 @@ final class PetStore {
     var rewardVisible = false
     private var promptMoment: Moment?
 
-    func completeQuest(_ goal: DailyQuest, facts: PhraseFacts = PhraseFacts()) {
-        let day = StatsStore.key(.now)
-        guard settings.petEnabled, settings.showQuest, settings.quest == goal, state.rewardDay != day else { return }
-        state.rewardDay = day
-        rewardDay = day
-        gain(xp: 20, mood: 8)
+    /// What was just earned, for the celebration.
+    private(set) var reward: QuestReward?
+    /// Set by the app: everything tracked today or yesterday has been sent.
+    @ObservationIgnored var timeSent: () -> Bool = { false }
+
+    func questsDone(on day: Date) -> Set<DailyQuest> {
+        Set((questLog[StatsStore.key(day)] ?? []).compactMap(DailyQuest.init(rawValue:)))
+    }
+
+    func mainQuestDone(on day: Date) -> Bool { mainDays.contains(StatsStore.key(day)) }
+
+    /// Every quest counts once a day: the main one for more, the others as a bonus.
+    func completeQuest(_ goal: DailyQuest, facts: PhraseFacts = PhraseFacts(), now: Date = .now) {
+        let day = StatsStore.key(now)
+        guard settings.petEnabled, settings.showQuest, !questsDone(on: now).contains(goal) else { return }
+        // One main reward a day, even when the main quest is changed afterwards.
+        let main = settings.quest == goal && rewardDay != day
+        questLog[day, default: []].append(goal.rawValue)
+        var earned = main ? DailyQuest.mainXP : DailyQuest.sideXP, chest = false
+        if main {
+            rewardDay = day
+            mainDays.append(day)
+            let week = QuestWeek(now: now, mainDays: Set(mainDays), workDays: settings.workDays)
+            if week.done >= week.goal, !chests.contains(week.key) {
+                chests.append(week.key)
+                chest = true
+                earned += DailyQuest.chestXP
+            }
+        }
+        gain(xp: Double(earned), mood: main ? 8 : 4)
+        reward = QuestReward(quest: goal, xp: earned, main: main, chest: chest)
         save()
-        transient = (.celebrating, Date.now.addingTimeInterval(6))
+        transient = (.celebrating, now.addingTimeInterval(6))
+        guard main else { return }
         rewardVisible = true
         if goal == .invoice { prompt(.win, facts: facts) }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(8))
             self?.rewardVisible = false
         }
+    }
+
+    private(set) var questLog: [String: [String]] = [:]
+    private(set) var mainDays: [String] = []
+    private(set) var chests: [String] = []
+
+    private var relevantClock: WorkClock? {
+        if let owner = timer.clock(focus.block?.ownerID), owner.session.isRunning { return owner }
+        return timer.working
+    }
+
+    struct Message: Identifiable {
+        let id = UUID()
+        let text: String
+        let template: String
+    }
+    private(set) var recentLines: [Message] = []
+    private var selectedTemplate = ""
+    private var utteranceID = UUID()
+
+    private func remember(_ text: String) {
+        utteranceID = UUID()
+        recentLines.insert(Message(text: PetSpeech.display(text), template: selectedTemplate), at: 0)
+        if recentLines.count > 8 { recentLines.removeLast() }
+    }
+
+    func activeRules(_ moment: Moment) -> [PetSkill] {
+        skills.rules(for: moment.skillEvent, context: context())
+    }
+
+    func choices(_ moment: Moment) -> [String] {
+        guard let persona = skills.persona() else { return [] }
+        let rules = activeRules(moment)
+        var choices = settings.prompts.companionPool(moment, persona: persona, rules: rules, owl: settings.companion == "Luna")
+        if moment == .back || moment == .focus, settings.petUseAI, !rules.contains(where: { $0.condition == .roughPatch }) {
+            let ruleLines = rules.flatMap { library.lines(for: moment.skillEvent, rule: $0, persona: persona) ?? [] }
+            let cached = ruleLines + (library.lines(for: moment.skillEvent, persona: persona) ?? [])
+            let eligible = cached.filter { !$0.contains("{app}") && !$0.contains("{level}") && !$0.contains("{streak}") }
+            choices.insert(contentsOf: eligible, at: min(1, choices.count))
+        }
+        return choices
+    }
+
+    private func choose(_ moment: Moment, facts: PhraseFacts, preview: Bool = false) -> String? {
+        var prefs = settings.prompts
+        let id = skills.persona()?.id ?? ""
+        let lines = choices(moment)
+        guard let template = prefs.nextTemplate(moment, facts: facts, choices: lines, persona: id)
+                ?? prefs.nextTemplate(moment, facts: facts, choices: nil, persona: id),
+              let text = facts.render(template, for: moment) else { return nil }
+        if !preview {
+            selectedTemplate = template
+            settings.prompts = prefs
+        }
+        return settings.privatePetText(text)
     }
 
     private func promptFacts(_ moment: Moment, _ supplied: PhraseFacts) -> PhraseFacts {
@@ -300,7 +450,10 @@ final class PetStore {
         facts.hasStep = !(task?.draft.nextStep ?? "").isEmpty
         if settings.prompts.sayNames {
             facts.name = settings.petUserName
-            facts.task = activity.currentTaskName
+            facts.task = relevantClock?.title
+        } else {
+            facts.name = nil
+            facts.task = nil
         }
         return facts
     }
@@ -323,20 +476,42 @@ final class PetStore {
         guard settings.petEnabled, settings.prompts.enabled, !isInCall() else { return }
         if moment == .win, activity.checkInDue || activity.nudge == .prompted || activity.drift == .prompted { return }
         let facts = promptFacts(moment, supplied)
-        guard let text = settings.prompts.next(moment, facts: facts) else { return }
+        if let current = promptMoment, current.isQuestion, stillAsking(current), !moment.isQuestion { return }
+        guard !skills.isQuiet, let text = choose(moment, facts: facts) else { return }
+        remember(text)
         promptMoment = moment
         lastLineAt = .now
         lineIsDrift = false
         lineUntil = Date.now.addingTimeInterval(9)
-        line = text
+        line = PetSpeech.display(text)
+        startTalking(line ?? "")
         if moment == .back && Date.now.timeIntervalSince(voice.lastQuestionSpoken) < 300 { return }
         guard speaks(moment) else { return }
         let personal = settings.prompts.sayNames
-        let owner = focus.block?.ownerID ?? timer.working?.id
+        let owner = relevantClock?.id
+        let draft = relevantClock?.draft
+        let token = utteranceID
         voice.speak(text, moment: moment) { [weak self] in
-            guard let self, self.speaks(moment), !personal || self.settings.prompts.sayNames else { return false }
+            guard let self, token == self.utteranceID, self.relevantClock?.id == owner, self.relevantClock?.draft == draft, self.speaks(moment), !personal || self.settings.prompts.sayNames else { return false }
             guard moment.isQuestion else { return true }
-            return self.stillAsking(moment) && owner == (self.focus.block?.ownerID ?? self.timer.working?.id)
+            return self.stillAsking(moment)
+        }
+    }
+
+    /// What it says next to a suggested job. Stays until a new one is asked for.
+    private(set) var invitation: String?
+
+    /// Picks a fresh invitation to start something, and says it out loud when the voice may.
+    func invite() {
+        guard settings.petEnabled, !isInCall() else { return }
+        guard !skills.isQuiet, let text = choose(.next, facts: promptFacts(.next, PhraseFacts())) else { invitation = nil; return }
+        invitation = PetSpeech.display(text)
+        guard line == nil else { return }
+        startTalking(text)
+        guard speaks(.next) else { return }
+        voice.speak(text, moment: .next) { [weak self] in
+            guard let self else { return false }
+            return self.timer.running.isEmpty && self.speaks(.next)
         }
     }
 
@@ -344,6 +519,7 @@ final class PetStore {
 
     private func tick() {
         voice.cancelIfSuppressed()
+        if talking, Date.now >= talkUntil { talking = false }
         guard settings.petEnabled else { return }
         let now = Date.now
         rollOverDayIfNeeded(now)
@@ -371,6 +547,8 @@ final class PetStore {
         if today.blocksCompleted > last.day.blocksCompleted { gain(xp: 10, mood: 8); prompt(.focus, facts: PhraseFacts(minutes: focus.block.map { Int($0.length / 60) })); completeQuest(.focus) }
         if today.tasksDone > last.day.tasksDone { gain(xp: 20, mood: 12); events.append(.taskDone) }
         if today.cameBack > last.day.cameBack { gain(xp: 5, mood: 6); prompt(.back, facts: PhraseFacts()) }
+        if today.tasksDone >= DailyQuest.tasks.goal { completeQuest(.tasks) }
+        if today.cameBack >= 1 { completeQuest(.comeBack) }
         if today.checkInsOnTask > last.day.checkInsOnTask { gain(xp: 2, mood: 2); events.append(.checkInYes) }
 
         if current.drift != last.drift {
@@ -458,6 +636,7 @@ final class PetStore {
         if now.timeIntervalSince(lastSkillCheck) >= 20 {
             lastSkillCheck = now
             skills.reload()
+            if !questsDone(on: now).contains(.send), timeSent() { completeQuest(.send) }
             if line == nil, activity.drift == .none, !isInCall() { library.maintain(now: now) }
         }
     }
@@ -466,8 +645,8 @@ final class PetStore {
     func context(now: Date = .now) -> PetContext {
         let today = stats.day(now)
         let due: Date? = {
-            if let due = focus.target?.due, !due.isEmpty { return MoxieTask.dayFormatter.date(from: String(due.prefix(10))) }
-            return timer.draft.task.flatMap { taskDue($0.id) }
+            if let owner = relevantClock, owner.id == focus.block?.ownerID, let due = focus.target?.due, !due.isEmpty { return MoxieTask.dayFormatter.date(from: String(due.prefix(10))) }
+            return relevantClock?.draft.task.flatMap { taskDue($0.id) }
         }()
         let tracking = timer.working != nil
         return PetContext(
@@ -481,7 +660,9 @@ final class PetStore {
 
     /// Which rules apply to a moment, as a key (prepared lines are only used for the same situation).
     private func situationKey(_ rules: [PetSkill]) -> String {
-        ([skills.persona()?.id ?? PetSkillStore.quietID] + rules.map(\.id)).joined(separator: "+")
+        let config = [skills.persona()?.id ?? PetSkillStore.quietID, String(skills.revision), String(settings.petUseAI),
+                      String(settings.prompts.sayNames), settings.petUserName, relevantClock?.id.uuidString ?? "", relevantClock?.title ?? ""]
+        return (config + rules.map(\.id)).joined(separator: "+")
     }
 
     private func priority(_ event: PetEvent) -> Int {
@@ -537,14 +718,14 @@ final class PetStore {
     @ObservationIgnored var taskDue: (String) -> Date? = { _ in nil }
 
     func say(_ event: PetEvent) {
-        guard settings.prompts.enabled, !isInCall(), Date.now.timeIntervalSince(lastLineAt) > 9,
+        guard settings.petEnabled, settings.prompts.enabled, !isInCall(), Date.now.timeIntervalSince(lastLineAt) > 9,
               !activity.checkInDue, activity.nudge != .prompted, activity.drift != .prompted else { return }
         promptMoment = nil
         let now = Date.now
         let important = Self.importantEvents
         // Don't chatter: minor positive lines wait if something was said recently.
         if event.isPositive, !important.contains(event), now.timeIntervalSince(lastLineAt) < 20 { return }
-        if skills.isQuiet, !important.contains(event), !event.isDrift { return }
+        guard !skills.isQuiet else { return }
 
         let context = context(now: now)
         let rules = skills.rules(for: event, context: context)
@@ -553,12 +734,16 @@ final class PetStore {
         // A line prepared ahead of time (AI text and voice audio) is used first, so it plays at once,
         // as long as it was written for the same persona and situation and wasn't said recently.
         var prepared = upNext.removeValue(forKey: event)
-        if let ready = prepared, ready.situation != situation || memory.isRecent(ready.template, now: now) { prepared = nil }
+        if let ready = prepared, ready.situation != situation || memory.isRecent(ready.template, now: now)
+            || settings.prompts.retired.contains(PetSpeech.display(ready.template)) { prepared = nil }
         let template = prepared?.template ?? PetSpeech.withEmotion(pickLine(for: event, rules: rules), default: PetSpeech.defaultEmotion(for: event))
         let spoken = fill(template, for: event)
         let text = PetSpeech.display(spoken)
         guard !text.isEmpty else { return }
+        selectedTemplate = PetSpeech.display(template)
+        remember(spoken)
         line = text
+        startTalking(text)
         lineIsDrift = event.isDrift
         lastLineAt = now
         lineUntil = now.addingTimeInterval(event.isDrift ? 3600 : (important.contains(event) ? 9 : 7))
@@ -570,27 +755,28 @@ final class PetStore {
         updateExpression(now: now)
 
 
-        let speakIt = speaksPersonalLine(event)
-        if prepared == nil, usesAI(for: event), now.timeIntervalSince(lastAIAt) >= 60 {
-            lastAIAt = now
-            let placeholder = text
-            // Speak once, after the AI answers, so the voice doesn't say two different lines.
-            Task { await writeWithAI(event, rules: rules, context: context, replacing: placeholder, thenSpeak: speakIt ? spoken : nil) }
-        } else if speakIt {
-            speakPersonalLine(spoken, for: event)
-        }
+        // A message is immutable after display. AI only populates future slots.
+        if speaksPersonalLine(event) { speakPersonalLine(spoken, for: event) }
         lastPrepareAt = .distantPast
     }
 
     private static let importantEvents: Set<PetEvent> = [.taskDone, .levelUp, .newPet, .blockDone, .driftFirm, .driftPrompt, .cameBack]
 
     private func speaksPersonalLine(_ event: PetEvent) -> Bool {
-        settings.prompts.sayNames && settings.prompts.events.contains(.win) &&
+        settings.prompts.events.contains(.reaction) &&
             (!settings.petVoiceImportantOnly || Self.importantEvents.contains(event))
     }
 
     private func speakPersonalLine(_ text: String, for event: PetEvent) {
-        voice.speak(text, moment: .win) { [weak self] in self?.speaksPersonalLine(event) == true }
+        let owner = relevantClock?.id
+        let draft = relevantClock?.draft
+        let personal = settings.prompts.sayNames
+        let token = utteranceID
+        voice.speak(text, moment: .reaction) { [weak self] in
+            guard let self, self.utteranceID == token, self.relevantClock?.id == owner, self.relevantClock?.draft == draft,
+                  !personal || self.settings.prompts.sayNames else { return false }
+            return self.speaksPersonalLine(event)
+        }
     }
 
     private func usesAI(for event: PetEvent) -> Bool {
@@ -602,20 +788,28 @@ final class PetStore {
     /// persona's AI-written lines, its examples and (when those are few) the built-in lines.
     private func pickLine(for event: PetEvent, rules: [PetSkill]) -> String {
         guard let persona = skills.persona() else { return PetPhrases.line(for: event, tone: .quiet) }
-        var situational: [String] = []
-        for rule in rules {
-            situational += library.lines(for: event, rule: rule, persona: persona) ?? []
-            situational += rule.examples(for: event)
+        let prefs = settings.prompts
+        func available(_ lines: [String]) -> [String] {
+            lines.filter { !prefs.retired.contains(PetSpeech.display($0)) && !prefs.retired.contains($0) }
         }
-        var pool = library.lines(for: event, persona: persona) ?? []
-        pool += persona.examples(for: event)
-        if pool.count < 6 { pool += PetPhrases.lines(for: event, tone: persona.base) }
-        if !situational.isEmpty, Double.random(in: 0..<1) < 0.75, let fresh = memory.unused(situational) { return fresh }
-        return memory.freshest(pool) ?? PetPhrases.line(for: event, tone: persona.base)
+        let situational = available(rules.flatMap { rule in
+            let cached = settings.petUseAI ? library.lines(for: event, rule: rule, persona: persona) ?? [] : []
+            return cached + rule.examples(for: event)
+        })
+        let cached = settings.petUseAI ? library.lines(for: event, persona: persona) ?? [] : []
+        let character = available(cached + persona.examples(for: event))
+        let fallback = available(PetPhrases.lines(for: event, tone: persona.base))
+        let favorites = (situational + character + fallback).filter { prefs.favorites.contains(PetSpeech.display($0)) }
+        if let favorite = memory.unused(favorites) { return favorite }
+        if let fresh = memory.unused(situational) { return fresh }
+        if let fresh = memory.unused(character) { return fresh }
+        let pool = situational + character
+        return memory.freshest(pool.count < 3 ? pool + fallback : pool) ?? ""
     }
 
     /// The name call ("David, listen up!") in front of a line, if it's on for this moment.
     private func calls(for event: PetEvent) -> Bool {
+        guard settings.prompts.sayNames else { return false }
         switch settings.petCallMode {
         case "all": return true
         case "nudges": return event.isDrift
@@ -624,6 +818,7 @@ final class PetStore {
     }
 
     private func userNameHint(for event: PetEvent) -> String {
+        guard settings.prompts.sayNames else { return "" }
         let name = settings.petUserName.trimmingCharacters(in: .whitespaces)
         var hint = name.isEmpty ? "" : " The user's name is \(name)."
         if calls(for: event) { hint += " Don't start with their name: the app puts a call to them in front of your line." }
@@ -636,28 +831,14 @@ final class PetStore {
     }
 
     private func fill(_ template: String) -> String {
-        template
-            .replacingOccurrences(of: "{task}", with: activity.currentTaskName)
+        let personal = settings.prompts.sayNames
+        return settings.privatePetText(template)
+            .replacingOccurrences(of: "{task}", with: personal ? relevantClock?.title ?? "this task" : "this task")
             .replacingOccurrences(of: "{name}", with: settings.petName)
-            .replacingOccurrences(of: "{app}", with: activity.driftLabel ?? "that")
+            .replacingOccurrences(of: "{app}", with: personal ? activity.driftLabel ?? "that" : "that detour")
             .replacingOccurrences(of: "{level}", with: "\(level)")
             .replacingOccurrences(of: "{streak}", with: "\(stats.streak())")
             .replacingOccurrences(of: "{pet}", with: newlyUnlocked?.title ?? "a new pet")
-    }
-
-    private func writeWithAI(_ event: PetEvent, rules: [PetSkill], context: PetContext, replacing placeholder: String,
-                             thenSpeak fallback: String?) async {
-        let template = await aiLine(for: event, drift: activity.driftLabel, rules: rules, context: context, ahead: false)
-        // Only swap if the built-in line is still showing.
-        guard line == placeholder, settings.prompts.enabled, !isInCall(), Date.now < lineUntil else { return }
-        if let template {
-            let written = fill(template, for: event)
-            memory.remember(template: template, said: written)
-            line = PetSpeech.display(written)
-            if fallback != nil, settings.prompts.sayNames { speakPersonalLine(written, for: event) }
-        } else if let fallback, settings.prompts.sayNames {
-            speakPersonalLine(fallback, for: event)
-        }
     }
 
     /// One line from the AI for a moment, as a template ({task} etc. filled in later), with voice markup.
@@ -669,7 +850,7 @@ final class PetStore {
             if let condition = rule.condition { who += "\nRight now: \(condition.situation) How to adjust: \(rule.instructions)" }
         }
         let samples = (rules.flatMap { $0.examples(for: event) } + persona.examples(for: event)).prefix(4)
-        let recent = memory.recentSaid(12)
+        let recent = settings.prompts.sayNames ? memory.recentSaid(12) : []
         let instructions = """
         You are \(settings.petName), a tiny mascot that lives next to a focus timer and helps a person with ADHD stay \
         on task. Follow the persona closely, including its language.
@@ -688,7 +869,7 @@ final class PetStore {
         """
         if !samples.isEmpty { prompt += "\nStyle samples (match the voice, don't copy):\n" + samples.map { "- " + PetSpeech.display($0) }.joined(separator: "\n") }
         if !recent.isEmpty { prompt += "\nRecent lines (don't repeat):\n" + recent.map { "- \($0)" }.joined(separator: "\n") }
-        guard let reply = try? await ai.generate(instructions: instructions, prompt: prompt),
+        guard let reply = try? await ai.generate(instructions: settings.privatePetText(instructions), prompt: settings.privatePetText(prompt)),
               let first = reply.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { !$0.isEmpty })
         else { return nil }
         let written = PetSpeech.normalize(first, defaultEmotion: PetSpeech.defaultEmotion(for: event))
@@ -721,8 +902,7 @@ final class PetStore {
         for (moment, supplied) in candidates {
             guard canPrepareAudio, !Task.isCancelled else { return }
             guard speaks(moment) else { continue }
-            var preview = settings.prompts
-            if let text = preview.next(moment, facts: promptFacts(moment, supplied)) {
+            if let text = choose(moment, facts: promptFacts(moment, supplied), preview: true) {
                 await voice.prepare(text)
             }
         }
@@ -743,7 +923,7 @@ final class PetStore {
     private func prepareLines(now: Date) {
         // What the pet would say changed (persona, skills, names…): prepare again.
         let signature = [skills.persona(on: now)?.id ?? PetSkillStore.quietID, "\(skills.revision)", settings.petName,
-                         "\(settings.petUseAI)", settings.petUserName, settings.petCallMode,
+                         "\(settings.petUseAI)", settings.petUserName, settings.petCallMode, String(settings.prompts.sayNames),
                          "\(library.lastWritten?.writtenAt.timeIntervalSince1970 ?? 0)"].joined(separator: "|")
         if signature != preparedSignature {
             resetPreparedLines()
@@ -751,7 +931,7 @@ final class PetStore {
         }
         guard prepareTask == nil, now.timeIntervalSince(lastPrepareAt) >= 20, !isInCall() else { return }
         let prepareText = settings.petUseAI && ai.hasEnabledEngine && !skills.isQuiet
-            && settings.prompts.sayNames && settings.prompts.events.contains(.win)
+            && settings.prompts.events.contains(.reaction)
             && !settings.prompts.silent(at: now) && voice.engine != .off
         guard canPrepareAudio || prepareText else { return }
         lastPrepareAt = now
@@ -793,8 +973,10 @@ final class PetStore {
     }
 
     func clearLine() {
+        utteranceID = UUID()
         if line != nil { voice.stop() }
         line = nil
+        talking = false
         promptMoment = nil
         lineIsDrift = false
     }
@@ -812,6 +994,14 @@ final class PetStore {
         state.xp = xp
         state.unlocked = unlockedSpecies.map(\.rawValue).sorted()
         state.bestStreak = bestStreak
+        // A couple of months is plenty for the week view.
+        if questLog.count > 60 { for day in questLog.keys.sorted().dropLast(60) { questLog[day] = nil } }
+        mainDays = Array(mainDays.suffix(60))
+        chests = Array(chests.suffix(12))
+        state.rewardDay = rewardDay.isEmpty ? nil : rewardDay
+        state.quests = questLog
+        state.mainDays = mainDays
+        state.chests = chests
         if let data = try? JSONEncoder().encode(state) { UserDefaults.standard.set(data, forKey: storageKey) }
         if let data = try? JSONEncoder().encode(memory) { UserDefaults.standard.set(data, forKey: memoryKey) }
     }

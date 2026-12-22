@@ -47,6 +47,94 @@ final class TaskInbox {
     private(set) var moxieSignals: [String: String] = [:]
     @ObservationIgnored private var signalsLoadedAt: Date?
 
+    // Cached standalone tasks (MCP) so switching away from Tasks doesn't discard or flicker the list.
+    private(set) var standaloneTasks: [MoxieTask] = []
+    private(set) var standaloneUserId: Int?
+    private(set) var standaloneLoading = false
+    private(set) var standaloneLoadedAt: Date?
+    var standaloneError: String?
+    private(set) var standaloneRemoteHours: [String: TimeInterval] = [:]
+
+    /// Fills the lists without a network call, for tests and drawn examples.
+    func show(tasks: [MoxieTask], standalone: [MoxieTask] = []) {
+        self.tasks = tasks
+        standaloneTasks = standalone
+        lastLoaded = .now
+        standaloneLoadedAt = .now
+    }
+
+    func clearStandalone() {
+        standaloneUserId = nil
+        standaloneTasks = []
+        standaloneRemoteHours = [:]
+        standaloneLoadedAt = nil
+        standaloneError = nil
+    }
+
+    func refreshStandaloneIfStale(mcp: MoxieMCP, force: Bool = false) async {
+        if !force, let loaded = standaloneLoadedAt, Date.now.timeIntervalSince(loaded) < 180, standaloneUserId != nil {
+            return
+        }
+        guard !standaloneLoading else { return }
+        standaloneLoading = true
+        defer { standaloneLoading = false }
+        do {
+            let id = try await mcp.workspaceUser(email: settings.userEmail)
+            let rows = try await mcp.standaloneTasks(user: id)
+            try Task.checkCancellation()
+            standaloneUserId = id
+            standaloneTasks = rows
+            standaloneRemoteHours = [:]
+            standaloneLoadedAt = .now
+            standaloneError = nil
+        } catch is CancellationError {} catch {
+            standaloneError = error.localizedDescription
+        }
+    }
+
+    func addStandalone(name: String, due: Date?, mcp: MoxieMCP) async throws {
+        guard let user = standaloneUserId, !standaloneLoading else { return }
+        standaloneLoading = true
+        standaloneError = nil
+        defer { standaloneLoading = false }
+        let task = try await mcp.createStandalone(name: name, due: due, user: user)
+        standaloneTasks.insert(task, at: 0)
+    }
+
+    func finishStandalone(_ task: MoxieTask, mcp: MoxieMCP) async {
+        guard !standaloneLoading else { return }
+        standaloneLoading = true
+        defer { standaloneLoading = false }
+        do {
+            try await mcp.finishStandalone(task)
+            if let i = standaloneTasks.firstIndex(where: { $0.id == task.id }) {
+                standaloneTasks[i].completed = Date.now.formatted(.iso8601)
+            }
+            removeCompletedTask(task.id)
+            standaloneError = nil
+        } catch {
+            standaloneError = error.localizedDescription
+        }
+    }
+
+    func loadStandaloneHours(_ task: MoxieTask, mcp: MoxieMCP) async {
+        guard let user = standaloneUserId, !standaloneLoading else { return }
+        standaloneLoading = true
+        defer { standaloneLoading = false }
+        do {
+            standaloneRemoteHours[task.id] = try await mcp.taskHours(id: task.id, user: user)
+            standaloneError = nil
+        } catch {
+            standaloneError = error.localizedDescription
+        }
+    }
+
+    func syncNewlyAddedStandalone(_ task: MoxieTask) {
+        guard task.isStandalone, task.timerDraft.standaloneID != nil, standaloneUserId != nil,
+              !standaloneTasks.contains(where: { $0.id == task.id }) else { return }
+        standaloneTasks.insert(task, at: 0)
+    }
+
     func removeCompletedTask(_ id: String) {
         tasks.removeAll { $0.id == id }
         clearJustAdded(id)

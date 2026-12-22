@@ -99,6 +99,7 @@ final class AppSettings {
         if saved.frequency == .balanced, saved.events == [.missed, .change, .focus, .review] {
             saved.events.insert(.check)
         }
+        if saved.frequency == .chatty { saved.events.insert(.reaction) }
         return saved
     }() {
         didSet { defaults.set(try? JSONEncoder().encode(prompts), forKey: "promptPreferences") }
@@ -112,6 +113,33 @@ final class AppSettings {
     var showQuest = UserDefaults.standard.object(forKey: "showQuest") as? Bool ?? true {
         didSet { defaults.set(showQuest, forKey: "showQuest") }
     }
+    /// Invite me to start a timer, with a suggested job, when nothing is running in work hours.
+    var suggestNextJob = UserDefaults.standard.object(forKey: "suggestNextJob") as? Bool ?? true {
+        didSet { defaults.set(suggestNextJob, forKey: "suggestNextJob") }
+    }
+
+    /// What the coach talks about, and how. Edited in Pets → Coach.
+    var coach: CoachPreferences = {
+        guard let data = UserDefaults.standard.data(forKey: "coachPreferences") else { return CoachPreferences() }
+        return (try? JSONDecoder().decode(CoachPreferences.self, from: data)) ?? CoachPreferences()
+    }() {
+        didSet { defaults.set(try? JSONEncoder().encode(coach), forKey: "coachPreferences") }
+    }
+
+    // MARK: What to show
+    /// How the Timers screen is arranged.
+    var mainLayout = MainLayout(rawValue: UserDefaults.standard.string(forKey: "mainLayout") ?? "") ?? .balanced {
+        didSet { defaults.set(mainLayout.rawValue, forKey: "mainLayout") }
+    }
+    /// What a task card shows besides its name.
+    var taskCard: Set<TaskCardField> = (UserDefaults.standard.stringArray(forKey: "taskCardFields")).map { Set($0.compactMap(TaskCardField.init(rawValue:))) }
+        ?? TaskCardField.usual {
+        didSet { defaults.set(taskCard.map(\.rawValue).sorted(), forKey: "taskCardFields") }
+    }
+    var compactTaskCards = UserDefaults.standard.bool(forKey: "compactTaskCards") {
+        didSet { defaults.set(compactTaskCards, forKey: "compactTaskCards") }
+    }
+
     var petEnabled: Bool { didSet { defaults.set(petEnabled, forKey: "petEnabled") } }
     func chooseCompanion(_ name: String, classic: PetSpecies) {
         let oldDefault = companion == "Classic" ? PetSpecies(rawValue: petSpecies)?.title : companion
@@ -154,6 +182,10 @@ final class AppSettings {
     /// Speak only the important moments (task done, level up, firm drift nudges…), not every line.
     var petVoiceImportantOnly: Bool { didSet { defaults.set(petVoiceImportantOnly, forKey: "petVoiceImportantOnly") } }
     var petVoiceVolume: Double { didSet { defaults.set(petVoiceVolume, forKey: "petVoiceVolume") } }
+    /// Turn music and other apps down while the pet talks.
+    var petLowersMusic: Bool { didSet { defaults.set(petLowersMusic, forKey: "petLowersMusic") } }
+    /// How much of their sound stays, 0…1.
+    var petMusicLevel: Double { didSet { defaults.set(petMusicLevel, forKey: "petMusicLevel") } }
     /// 0.5…2, 1 = normal.
     var petVoiceSpeed: Double { didSet { defaults.set(petVoiceSpeed, forKey: "petVoiceSpeed") } }
     /// Semitones, -8…+8.
@@ -269,6 +301,8 @@ final class AppSettings {
         petVoiceEngine = defaults.string(forKey: "petVoiceEngine") ?? "off"
         petVoiceImportantOnly = defaults.object(forKey: "petVoiceImportantOnly") as? Bool ?? false
         petVoiceVolume = defaults.object(forKey: "petVoiceVolume") as? Double ?? 0.8
+        petLowersMusic = defaults.object(forKey: "petLowersMusic") as? Bool ?? true
+        petMusicLevel = defaults.object(forKey: "petMusicLevel") as? Double ?? 0.2
         petVoiceSpeed = defaults.object(forKey: "petVoiceSpeed") as? Double ?? 1
         petVoicePitch = defaults.object(forKey: "petVoicePitch") as? Double ?? 0
         petSystemVoice = defaults.string(forKey: "petSystemVoice") ?? ""

@@ -1,79 +1,123 @@
 import SwiftUI
 
+/// The pet's home: the pet itself on the left, always in view, and everything you can change on the right.
 struct CompanionDashboard: View {
     @Environment(AppSettings.self) private var settings
-    @Environment(PetStore.self) private var pet
     @Environment(WidgetUI.self) private var ui
-    @State private var section = "Pets"
-    @State private var renaming = false
+    @Environment(PetVoice.self) private var voice
+    @State private var section = Section.pets
+    @State private var stage = PetStage()
+
+    enum Section: String, CaseIterable, Identifiable {
+        case pets = "Pets", wardrobe = "Wardrobe", personality = "Personality", skills = "Skills", quests = "Quests", coach = "Coach"
+        var id: String { rawValue }
+        var icon: String {
+            switch self {
+            case .pets: return "pawprint.fill"
+            case .wardrobe: return "tshirt.fill"
+            case .personality: return "theatermasks.fill"
+            case .skills: return "text.bubble.fill"
+            case .quests: return "flag.checkered"
+            case .coach: return "lightbulb.fill"
+            }
+        }
+    }
+
+    init(section: Section = .pets, stage: PetStage? = nil) {
+        _section = State(initialValue: section)
+        _stage = State(initialValue: stage ?? PetStage())
+    }
 
     var body: some View {
         @Bindable var settings = settings
-        VStack(alignment: .leading, spacing: 15) {
+        let narrow = ui.expandedSize.width < 860
+        let layout = narrow ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(alignment: .top, spacing: 18))
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Companions").font(.title2.bold())
                 Spacer()
                 Toggle("Show", isOn: $settings.petEnabled).toggleStyle(.switch).controlSize(.small)
                 CircleIconButton(systemName: "xmark", size: 24, help: "Back to timers") { ui.home() }
             }
-            ZStack {
-                Landscape()
-                HStack {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if renaming {
-                            TextField("Name", text: $settings.petName).textFieldStyle(.roundedBorder).onSubmit { renaming = false }
-                        } else {
-                            Button { renaming = true } label: {
-                                HStack { Text(settings.petName).font(.system(size: 28, weight: .bold)).lineLimit(1); Image(systemName: "pencil") }
-                            }.buttonStyle(.plain)
-                        }
-                        Text(settings.companion == "Classic" ? "Classic · " + pet.species.title : "Companion · " + settings.companion)
-                        HStack {
-                            Text("Level \(pet.level)").foregroundStyle(Theme.navy).padding(6).background(.white, in: Capsule())
-                            Text("\(Int(pet.xp)) / \(Int(pet.xpForNextLevel)) XP").foregroundStyle(Theme.muted)
-                        }.font(.caption.bold())
-                        ProgressView(value: pet.progressToNext).tint(Theme.navy).frame(width: 315)
+            layout {
+                PetStageView(stage: stage, sideways: narrow).frame(width: narrow ? nil : 300).frame(height: narrow ? 262 : nil).frame(maxHeight: narrow ? nil : .infinity)
+                VStack(alignment: .leading, spacing: 14) {
+                    tabs
+                    ScrollView {
+                        Group {
+                            switch section {
+                            case .pets: PetsPanel()
+                            case .wardrobe: WardrobePanel(stage: stage)
+                            case .personality: PersonalityPanel(stage: stage)
+                            case .skills: SkillsPanel(stage: stage)
+                            case .quests: QuestBoard()
+                            case .coach: CoachPanel()
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
                     }
-                    Spacer()
-                    PetPortrait(size: 168, pose: pet.rewardVisible ? "Win" : "Pip")
-                }.padding(.horizontal, 42)
-            }.frame(height: 190).clipShape(.rect(cornerRadius: 16))
-            Picker("Companions", selection: $section) {
-                ForEach(["Pets","Wardrobe","Personality","Quest"], id: \.self) { Text($0) }
-            }.pickerStyle(.segmented).labelsHidden()
-            ScrollView {
-                switch section {
-                case "Wardrobe":
-                    VStack(alignment: .leading) {
-                        ForEach(PetAccessory.allCases) { accessory in
-                            HStack {
-                                Text(accessory.title)
-                                Spacer()
-                                if pet.unlocked.contains(accessory) {
-                                    Button(settings.petAccessory == accessory.id ? "Wearing" : "Wear") { settings.petAccessory = accessory.id }
-                                } else { Text("Level \(accessory.unlockLevel)").foregroundStyle(Theme.muted) }
-                            }.padding(.vertical, 4)
-                        }
-                        Button("Use automatic accessories") { settings.petAccessory = "auto" }
-                    }.padding(6)
-                case "Personality":
-                    VStack(alignment: .leading, spacing: 16) {
-                        Picker("Voice style", selection: $settings.prompts.personality) {
-                            ForEach(["Playful","Direct","Calm"], id: \.self) { Text($0) }
-                        }.pickerStyle(.segmented)
-                        Button("Voice & phrases") { ui.settingsPage = "Voice & phrases"; ui.route = .settings }
-                        Button("Personalities and situation rules") { PetSkillsWindow.shared.show() }
-                        Button("Companion settings") { ui.settingsPage = "Companions"; ui.route = .settings }
-                    }.padding()
-                case "Quest":
-                    QuestProgress(compact: false).padding(6)
-                    Toggle("Show daily quest", isOn: $settings.showQuest)
-                default:
-                    CompanionPicker()
-                    Text("Your level and accessories stay with you.").foregroundStyle(Theme.muted).padding(.top, 6)
-                }
-            }.frame(maxHeight: .infinity)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }.padding(.horizontal, 18).padding(.bottom, 16)
+            .onAppear(perform: open)
+            .onChange(of: ui.petSection) { open() }
+            .onChange(of: section) { stage.trying = nil }
+            .onDisappear { voice.stop() }
+    }
+
+    private func open() {
+        guard let wanted = ui.petSection else { return }
+        section = Section(rawValue: wanted) ?? section
+        ui.petSection = nil
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 4) {
+            ForEach(Section.allCases) { item in
+                let on = item == section
+                Button { section = item } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: item.icon).font(.system(size: 14)).frame(height: 17)
+                        Text(item.rawValue).font(.system(size: 11.5, weight: on ? .bold : .medium)).lineLimit(1)
+                    }
+                    .foregroundStyle(on ? .white : Theme.muted)
+                    .frame(maxWidth: .infinity).frame(height: 48)
+                    .background(on ? Theme.navy : .clear, in: .rect(cornerRadius: 11))
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }.padding(4).background(Theme.pill, in: .rect(cornerRadius: 14))
+    }
+}
+
+/// All the pets, and how the level and pets are earned.
+private struct PetsPanel: View {
+    @Environment(PetStore.self) private var pet
+    @Environment(AppSettings.self) private var settings
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            CompanionPicker()
+            Text("Your level, clothes and quests stay with you when you change pet.").font(.system(size: 12)).foregroundStyle(Theme.muted)
+            VStack(alignment: .leading, spacing: 9) {
+                CapsLabel("How \(settings.petName) grows")
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 18), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                    earn("timer", "Focus in a block", "+1 a minute")
+                    earn("scope", "Finish a focus block", "+10")
+                    earn("checkmark.circle", "Finish a task or ticket", "+20")
+                    earn("arrow.uturn.backward", "Come back after drifting", "+5")
+                    earn("flag.checkered", "Main quest", "+\(DailyQuest.mainXP)")
+                    earn("hand.thumbsup", "Say yes at a check-in", "+2")
+                }
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(Theme.cream, in: .rect(cornerRadius: 14))
+        }
+    }
+
+    private func earn(_ icon: String, _ text: String, _ reward: String) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: icon).font(.system(size: 12)).foregroundStyle(Theme.navy).frame(width: 17)
+            Text(text).font(.system(size: 12.5)).lineLimit(1)
+            Spacer(minLength: 4)
+            Text(reward + " XP").font(.system(size: 11.5, weight: .bold)).foregroundStyle(Theme.mint).fixedSize()
+        }
     }
 }
 
@@ -114,67 +158,49 @@ struct CompanionPicker: View {
     }
 }
 
-struct QuestProgress: View {
-    let compact: Bool
-    @Environment(AppSettings.self) private var settings
-    @Environment(WidgetUI.self) private var ui
+struct QuestWin: View {
+    var tail = BubbleShape.Tail.none
     @Environment(PetStore.self) private var pet
-    @Environment(HistoryStore.self) private var history
-    @Environment(TimerStore.self) private var timer
-    @Environment(Clock.self) private var clock
-
+    @Environment(WidgetUI.self) private var ui
     var body: some View {
-        @Bindable var settings = settings
-        let now = clock.now
-        let complete = pet.rewardDay == StatsStore.key(now)
-        let day = Calendar.current.dateInterval(of: .day, for: now)!
-        let entries = history.entries.filter { $0.start < day.end && $0.end > day.start } + timer.openEntries(at: now)
-        let client = entries.contains { $0.hasCategory && $0.end > day.start }
-        let clear = ReviewDay.gaps(entries, on: now, settings: settings).isEmpty
-        let invoice = settings.quest == .invoice
-        let progress = complete ? 1.0 : (invoice ? Double((client ? 1 : 0) + (clear ? 1 : 0))/3 : 0)
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label(complete ? "Quest complete!   +20 XP" : "Today’s quest", systemImage: complete ? "star.fill" : "flag")
-                    .fontWeight(.semibold).foregroundStyle(Theme.navy)
-                Spacer()
-                if !complete {
-                    Menu("Change") { ForEach(DailyQuest.allCases, id: \.self) { quest in
-                        Button(quest.rawValue) { settings.quest = quest }
-                    } }.menuStyle(.borderlessButton).fixedSize()
+        ComicBubble(tail: tail, tint: .yellow, padding: 16) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(alignment: .top) {
+                    Text(pet.reward?.chest == true ? "Weekly chest open!" : "Quest complete!").font(.system(size: 20, weight: .black, design: .rounded)).foregroundStyle(Theme.navy)
+                    Spacer()
+                    Button { pet.rewardVisible = false } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
+                        .buttonStyle(.plain).accessibilityLabel("Dismiss")
+                }
+                ComicText(pet.question(.win) ?? "You reached today’s goal.")
+                HStack {
+                    Text("✦  +\(pet.reward?.xp ?? DailyQuest.mainXP) XP").font(.system(size: 13, weight: .heavy, design: .rounded)).foregroundStyle(Theme.onBreak)
+                    Spacer()
+                    Button("View day") { pet.rewardVisible = false; ui.reviewDate = .now; ui.expand(route: .review) }.buttonStyle(ComicButtonStyle())
                 }
             }
-            Button {
-                if invoice { ui.reviewDate = now; ui.route = .review } else { ui.home(.focus) }
-            } label: {
-                HStack { Text(settings.quest.rawValue).font(.headline); Spacer(); Image(systemName: "chevron.right") }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            ProgressView(value: progress).tint(Theme.mint)
-            if !compact && invoice {
-                Label("Start a client timer", systemImage: client || complete ? "checkmark.circle.fill" : "circle")
-                Label("Account for missing time", systemImage: clear || complete ? "checkmark.circle.fill" : "circle")
-                Label("Review your day", systemImage: complete ? "checkmark.circle.fill" : "circle")
-            }
-        }
+        }.frame(width: 340)
     }
 }
 
-struct QuestWin: View {
+/// The pet's latest line inside the open widget: the pet with its speech bubble.
+struct CompanionMessage: View {
+    var size: CGFloat = 62
     @Environment(PetStore.self) private var pet
-    @Environment(WidgetUI.self) private var ui
+    @Environment(AppSettings.self) private var settings
+    @Environment(CallDetector.self) private var calls
+    @Environment(ActivityWatcher.self) private var activity
     var body: some View {
-        HStack {
-            PetPortrait(size: 94, pose: "Win")
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Quest complete!").font(.title2.bold())
-                Text(pet.question(.win) ?? "You reached today’s goal.")
-                HStack {
-                    Text("✦  +20 XP").foregroundStyle(.yellow).bold()
-                    Spacer()
-                    Button("View day") { pet.rewardVisible = false; ui.reviewDate = .now; ui.expand(route: .review) }
+        if settings.petEnabled, settings.prompts.enabled, !calls.inCall, let line = pet.line,
+           !pet.rewardVisible, !activity.checkInDue, activity.nudge != .prompted, activity.drift != .prompted {
+            PetSays(size: size) {
+                HStack(alignment: .top, spacing: 8) {
+                    ComicText(line, size: 13.5)
+                    Button { pet.clearLine() } label: {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.muted)
+                    }.buttonStyle(.plain).accessibilityLabel("Dismiss pet message")
                 }
             }
-            Button { pet.rewardVisible = false } label: { Image(systemName: "xmark") }
-        }.buttonStyle(.plain).padding().frame(width: 440).foregroundStyle(.white).background(Theme.night, in: .rect(cornerRadius: 20))
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10)
+        }
     }
 }

@@ -38,6 +38,20 @@ final class PanelController {
     private var anchor: NSPoint
     private var contentSize = CGSize(width: 320, height: 80)
     private let anchorKey = "panelAnchor"
+    private var displayKey: String?
+
+    private static func key(for screen: NSScreen) -> String {
+        let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+        return "panelAnchor." + (number?.stringValue ?? screen.localizedName)
+    }
+
+    static func clampedFrame(anchor: NSPoint, size: CGSize, visible: NSRect) -> NSRect {
+        let width = min(size.width, visible.width)
+        let height = min(size.height, visible.height)
+        return NSRect(x: min(max(anchor.x - width, visible.minX), visible.maxX - width),
+                      y: min(max(anchor.y - height, visible.minY), visible.maxY - height),
+                      width: width, height: height)
+    }
 
     init(model: AppModel) {
         self.model = model
@@ -50,35 +64,14 @@ final class PanelController {
         updateDisplaySize()
         displayObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.updateDisplaySize()
-                self?.layout()
-            }
-        }
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.restoreDisplay() } }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.restoreDisplay() } }
+        restoreDisplay()
 
         let root = WidgetRoot { [weak self] size in self?.resize(to: size) }
-            .environment(model.settings)
-            .environment(model.history)
-            .environment(model.catalog)
-            .environment(model.timer)
-            .environment(model.ui)
-            .environment(model.clock)
-            .environment(model.updater)
-            .environment(model.ai)
-            .environment(model.inbox)
-            .environment(model.focus)
-            .environment(model.idle)
-            .environment(model.activity)
-            .environment(model.stats)
-            .environment(model.pet)
-            .environment(model.voice)
-            .environment(model.petLines)
-            .environment(model.petSkills)
-            .environment(model.calls)
-            .environment(model.live)
-            .environment(model.reports)
-            .environment(model.callFollowUp)
+            .widgetEnvironment(model)
 
         let host = NSHostingView(rootView: root)
         host.sizingOptions = []
@@ -86,6 +79,7 @@ final class PanelController {
         panel.onUserMoved = { [weak self] in self?.userMovedPanel() }
 
         model.settings.onWindowPreferencesChange = { [weak self] in self?.applyPreferences() }
+        model.ui.resetPanelPosition = { [weak self] in self?.resetPosition() }
         model.ui.onVisibilityRequest = { [weak self] visible in self?.setVisible(visible) }
         applyPreferences()
         layout()
@@ -100,8 +94,24 @@ final class PanelController {
 
     private var outsideClickMonitor: Any?
     private var displayObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
+
+    private func restoreDisplay() {
+        if let screen = NSScreen.screens.first(where: { Self.key(for: $0) == displayKey }) ?? NSScreen.main {
+            let frame = screen.visibleFrame
+            if let saved = UserDefaults.standard.string(forKey: Self.key(for: screen)) {
+                let offset = NSPointFromString(saved)
+                anchor = NSPoint(x: frame.maxX - offset.x, y: frame.maxY - offset.y)
+            } else if !screen.frame.contains(anchor) {
+                anchor = NSPoint(x: frame.maxX - 8, y: frame.maxY - 4)
+            }
+        }
+        updateDisplaySize()
+        layout()
+    }
 
     deinit {
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         if let displayObserver { NotificationCenter.default.removeObserver(displayObserver) }
         if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
     }
@@ -111,7 +121,10 @@ final class PanelController {
     }
 
     private func updateDisplaySize() {
-        if let screen = anchorScreen { model.ui.displaySize = screen.visibleFrame.size }
+        if let screen = anchorScreen {
+            model.ui.displaySize = screen.visibleFrame.size
+            displayKey = Self.key(for: screen)
+        }
     }
 
     private func handleOutsideClick() {
@@ -139,6 +152,7 @@ final class PanelController {
     }
 
     func resetPosition() {
+        if let displayKey { UserDefaults.standard.removeObject(forKey: displayKey) }
         anchor = Self.defaultAnchor()
         updateDisplaySize()
         UserDefaults.standard.removeObject(forKey: anchorKey)
@@ -152,22 +166,18 @@ final class PanelController {
     }
 
     private func layout() {
-        var frame = NSRect(
-            x: anchor.x - contentSize.width,
-            y: anchor.y - contentSize.height,
-            width: contentSize.width,
-            height: contentSize.height
-        )
-        if let visible = anchorScreen?.visibleFrame {
-            frame.origin.x = min(max(frame.minX, visible.minX), visible.maxX - frame.width)
-            frame.origin.y = min(max(frame.minY, visible.minY), visible.maxY - frame.height)
-        }
+        guard let visible = anchorScreen?.visibleFrame else { return }
+        let frame = Self.clampedFrame(anchor: anchor, size: contentSize, visible: visible)
         panel.setFrame(frame, display: true)
     }
 
     private func userMovedPanel() {
         anchor = NSPoint(x: panel.frame.maxX, y: panel.frame.maxY)
         updateDisplaySize()
+        if let displayKey, let visible = anchorScreen?.visibleFrame {
+            let offset = NSPoint(x: visible.maxX - anchor.x, y: visible.maxY - anchor.y)
+            UserDefaults.standard.set(NSStringFromPoint(offset), forKey: displayKey)
+        }
         UserDefaults.standard.set(NSStringFromPoint(anchor), forKey: anchorKey)
         layout()
     }
@@ -196,18 +206,20 @@ struct WindowDragArea: NSViewRepresentable {
 
     final class DragView: NSView {
         var onClick: () -> Void = {}
+        /// Screen position of the cursor. Tests replace it so they never move the real one.
+        var cursor: () -> NSPoint = { NSEvent.mouseLocation }
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func mouseDown(with event: NSEvent) {
             guard let window else { return }
-            let startMouse = NSEvent.mouseLocation
+            let startMouse = cursor()
             let startOrigin = window.frame.origin
             var dragged = false
 
             while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
                 if next.type == .leftMouseUp { break }
-                let mouse = NSEvent.mouseLocation
+                let mouse = cursor()
                 let dx = mouse.x - startMouse.x, dy = mouse.y - startMouse.y
                 if !dragged, hypot(dx, dy) < 3 { continue }
                 dragged = true
@@ -219,5 +231,34 @@ struct WindowDragArea: NSViewRepresentable {
                 onClick()
             }
         }
+    }
+}
+
+
+extension View {
+    @MainActor func widgetEnvironment(_ model: AppModel) -> some View {
+        self
+            .environment(model.settings)
+            .environment(model.history)
+            .environment(model.catalog)
+            .environment(model.timer)
+            .environment(model.ui)
+            .environment(model.clock)
+            .environment(model.updater)
+            .environment(model.ai)
+            .environment(model.inbox)
+            .environment(model.focus)
+            .environment(model.idle)
+            .environment(model.activity)
+            .environment(model.stats)
+            .environment(model.pet)
+            .environment(model.voice)
+            .environment(model.petLines)
+            .environment(model.petSkills)
+            .environment(model.calls)
+            .environment(model.live)
+            .environment(model.reports)
+            .environment(model.callFollowUp)
+            .environment(model.coach)
     }
 }

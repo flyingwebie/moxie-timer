@@ -29,6 +29,7 @@ final class PetSkillStore {
         try? FileManager.default.createDirectory(at: self.folder, withIntermediateDirectories: true)
         if firstRun { seed() }
         reload()
+        fillOnce(firstRun: firstRun)
         watch()
     }
 
@@ -65,6 +66,35 @@ final class PetSkillStore {
         Array(situations.filter { rule in
             rule.enabled && rule.affects(event) && rule.condition.map(context.matches) == true
         }.prefix(2))
+    }
+
+    // MARK: Empty areas
+
+    /// Areas of a skill without a single line.
+    func emptyGroups(_ skill: PetSkill) -> [PetMomentGroup] {
+        PetMomentGroup.allCases.filter { (skill.examples[$0] ?? []).allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
+    }
+
+    /// Puts built-in lines in the areas that are empty. Lines you wrote stay as they are.
+    func filled(_ skill: PetSkill) -> PetSkill {
+        var skill = skill
+        let template = skill.template.flatMap(PetSkillTemplates.template)
+        for group in emptyGroups(skill) {
+            skill.examples[group] = template?.examples[group] ?? PetSkillLines.lines(for: skill, group: group)
+        }
+        return skill
+    }
+
+    /// Skills made before some areas existed get those areas filled, once. Emptying one afterwards is respected.
+    private func fillOnce(firstRun: Bool) {
+        let key = "petSkillsFilled", version = 1
+        guard UserDefaults.standard.integer(forKey: key) < version else { return }
+        var complete = true
+        for skill in skills where !firstRun && !emptyGroups(skill).isEmpty {
+            do { try filled(skill).markdown.write(to: url(for: skill.id), atomically: true, encoding: .utf8) } catch { complete = false }
+        }
+        if complete { UserDefaults.standard.set(version, forKey: key) }
+        reload()
     }
 
     // MARK: Editing

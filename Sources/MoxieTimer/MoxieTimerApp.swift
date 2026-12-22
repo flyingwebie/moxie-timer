@@ -21,6 +21,7 @@ struct MoxieTimerApp: App {
                 .environment(model.timer)
                 .environment(model.clock)
                 .environment(model.focus)
+                .environment(model.calls)
         }
     }
 }
@@ -92,8 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     model.timer.notice = "Time is ready for review in Today."
                     return
                 }
-                model.ui.reviewDate = model.history.pending.last?.start ?? .now
-                model.ui.expand(route: .review)
+                model.ui.openUnsent()
             }
 
             captureHotKey = HotKey { [weak panel] in
@@ -121,17 +121,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 private struct MenuBarLabel: View {
     @Environment(TimerStore.self) private var timer
     @Environment(Clock.self) private var clock
-
     @Environment(FocusStore.self) private var focus
+    @Environment(CallDetector.self) private var calls
 
     var body: some View {
+        let extra = max(0, timer.running.count - 1)
+        let extraText = extra > 0 ? " +\(extra)" : ""
+        let callPrefix = calls.inCall ? "📞 " : ""
         if let block = focus.block, block.isWorking {
             let remaining = Int(block.remaining(at: clock.now).rounded(.up))
-            Text("◎ " + String(format: "%d:%02d", remaining / 60, remaining % 60) + (block.pausedAt == nil ? "" : " ⏸"))
+            Text(callPrefix + "◎ " + String(format: "%d:%02d", remaining / 60, remaining % 60)
+                 + (block.pausedAt == nil ? "" : " ⏸") + extraText)
                 .monospacedDigit()
-        } else if let session = timer.session {
-            Text(DurationFormat.clock(session.elapsed(at: clock.now)) + (session.isRunning ? "" : " ⏸"))
+        } else if let selected = timer.selected {
+            // If the selected timer is paused while another timer is still running in the background,
+            // surface the running timer so a background clock is never hidden behind ⏸.
+            let display = selected.session.isRunning ? selected : (timer.running.first ?? selected)
+            let suffix = display.session.isRunning ? extraText : " ⏸"
+            Text(callPrefix + DurationFormat.clock(display.session.elapsed(at: clock.now)) + suffix)
                 .monospacedDigit()
+        } else if calls.inCall {
+            Text("📞 In call")
         } else {
             Image(systemName: "stopwatch")
         }
@@ -159,8 +169,7 @@ private struct MenuBarMenu: View {
         if !history.pending.isEmpty {
             Button("Review & Send (\(history.pending.count))…") {
                 delegate.panelController?.setVisible(true)
-                ui.reviewDate = history.pending.last?.start ?? .now
-                ui.expand(route: .review)
+                ui.openUnsent()
             }
             Divider()
         }
@@ -171,7 +180,8 @@ private struct MenuBarMenu: View {
             }
             Divider()
         }
-        if let session = timer.session {
+        if let item = timer.selected {
+            let session = item.session
             Menu("Timers · \(timer.running.count) running") {
                 ForEach(timer.clocks) { item in
                     Button(item.title + (item.session.isRunning ? " •" : " ⏸")) { timer.select(item.id) }
@@ -179,23 +189,19 @@ private struct MenuBarMenu: View {
                 Button("Pause all") { timer.pauseAll() }
             }
             Button(session.isRunning ? "Pause" : "Resume") {
-                if session.isRunning { timer.pause() }
-                else if let item = timer.selected {
+                if session.isRunning { timer.setRunning(false, id: item.id) }
+                else {
                     delegate.panelController?.setVisible(true)
                     ui.resume(item, timer: timer)
                 }
             }
             Button("Stop & Save") {
-                guard let id = timer.selectedID else { return }
-                Task {
-                    await timer.stopAndSave(id)
-                    if timer.lastError != nil {
-                        delegate.panelController?.setVisible(true)
-                        ui.home()
-                    }
-                }
+                timer.requestStop(item.id)
             }.disabled(timer.isSaving)
-            Button("Timer Details…") { delegate.panelController?.setVisible(true); ui.expand(route: .details) }
+            Button("Timer Details…") {
+                delegate.panelController?.setVisible(true)
+                ui.editDetails(for: item.id, timer: timer)
+            }
         } else {
             Button("Start Timer") { timer.start() }
         }
@@ -213,7 +219,7 @@ private struct MenuBarMenu: View {
             delegate.panelController?.setVisible(true)
             ui.expand(route: .addEntry)
         }
-        Toggle("I'm in a Call", isOn: Binding(get: { calls.inCall }, set: { if $0 != calls.inCall { calls.toggle() } }))
+        Toggle(callToggleLabel, isOn: Binding(get: { calls.inCall }, set: { if $0 != calls.inCall { calls.toggle() } }))
             .help("Pauses breaks and nudges while the timer keeps tracking. Calls using the microphone are detected automatically.")
         Button("Show / Hide Widget") {
             delegate.panelController?.setVisible(!(delegate.panelController?.isVisible ?? false))
@@ -235,5 +241,12 @@ private struct MenuBarMenu: View {
         Divider()
         Button("Quit Moxie Timer") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
+    }
+
+    private var callToggleLabel: String {
+        guard calls.inCall else { return "I'm in a Call" }
+        guard let started = calls.callStartedAt else { return "In a Call" }
+        let elapsed = Date.now.timeIntervalSince(started)
+        return elapsed >= 60 ? "In a Call (\(DurationFormat.short(elapsed)))" : "In a Call"
     }
 }

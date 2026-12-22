@@ -272,29 +272,35 @@ final class FocusStore {
         guard timer.clocks.count == 1 else { lastError = "Choose a timer in Tasks to switch while keeping your clocks."; return false }
         guard timer.canSaveCurrent else {
             let elapsed = session.elapsed(at: .now)
-            if session.isRunning, elapsed < Self.carryOverLimit {
+            if session.isRunning, elapsed < Self.carryOverLimit, timer.mirrorID == nil {
                 // Just started (e.g. "Start timer" from the reminder): the time belongs to the new task.
                 return true
             }
             // Old or paused time with no client: keep it for Review instead of adding it to the new task.
             if let current = block { recordUnfinished(current) }
             block = nil
-            let held = timer.holdCurrent()
-            if held > 0 {
-                banner = "Moved \(DurationFormat.short(held)) of earlier untracked time to Review — pick its client there."
+            guard await timer.stopAndSave(timer.selectedID) == .held else {
+                lastError = timer.lastError ?? timer.notice ?? "Check Today before switching."
+                return false
             }
+            banner = "Moved \(DurationFormat.short(elapsed)) of earlier untracked time to Review — pick its client there."
             return true
+        }
+        if !timer.holdsForReview && !timer.settings.isConfigured && timer.mirrorID == nil && timer.draft.client != nil {
+            lastError = "Couldn't save the previous time: \(LogError.notConfigured.localizedDescription)"
+            return false
         }
         let previous = timer.draft.task?.name ?? timer.draft.ticket?.name ?? timer.draft.project?.name ?? "previous work"
         let elapsed = timer.session?.elapsed(at: .now) ?? 0
         if let current = block { recordUnfinished(current) }
         block = nil
-        await timer.stopAndSave()
-        if let error = timer.lastError {
+        let outcome = await timer.stopAndSave(timer.selectedID)
+        guard outcome == .sent || outcome == .held else {
+            let error = timer.lastError ?? timer.notice ?? "Check Today before switching."
             lastError = "Couldn't save the previous time: \(error)"
             return false
         }
-        banner = timer.holdsForReview
+        banner = outcome == .held
             ? "Held \(DurationFormat.short(elapsed)) on “\(previous)” for review before switching."
             : "Saved \(DurationFormat.short(elapsed)) on “\(previous)” to Moxie before switching."
         return true
@@ -381,9 +387,9 @@ final class FocusStore {
         block = nil
         let worked = timer.session?.elapsed(at: .now) ?? 0
         guard timer.session != nil else { return }
-        await timer.stopAndSave()
-        if let error = timer.lastError {
-            lastError = error
+        let outcome = await timer.stopAndSave(timer.selectedID)
+        guard outcome == .held || outcome == .sent else {
+            lastError = timer.lastError ?? timer.notice ?? "Check Today before continuing."
             return
         }
         banner = "Saved \(DurationFormat.short(worked)) — “\(target?.name ?? "task")” stays up next."
@@ -403,9 +409,9 @@ final class FocusStore {
         block = nil
 
         if timer.session != nil {
-            await timer.stopAndSave()
-            if let error = timer.lastError {
-                lastError = error
+            let outcome = await timer.stopAndSave(timer.selectedID)
+            guard outcome == .held || outcome == .sent else {
+                lastError = timer.lastError ?? timer.notice ?? "Check Today before finishing."
                 return
             }
         }

@@ -66,6 +66,8 @@ final class ContextLearner {
     struct Suggestion: Equatable {
         let choice: ProjectChoice
         let reason: String
+        /// True when a window-title keyword matched (stronger than app-only heuristics like Chrome/VS Code).
+        var isWindowSpecific = false
     }
 
     private struct Store: Codable {
@@ -114,10 +116,11 @@ final class ContextLearner {
         guard let (key, score) = scores.max(by: { $0.value < $1.value }), score >= 0.6,
               let choice = store.choices[key] else { return nil }
         let feature = bestFeature[key]?.feature ?? ""
-        let reason = feature.hasPrefix("w:")
+        let isWindowSpecific = feature.hasPrefix("w:")
+        let reason = isWindowSpecific
             ? "“\(feature.dropFirst(2))” in \(context.appName)"
             : "you usually use \(context.appName) for it"
-        return Suggestion(choice: choice, reason: reason)
+        return Suggestion(choice: choice, reason: reason, isWindowSpecific: isWindowSpecific)
     }
 
     func forgetAll() {
