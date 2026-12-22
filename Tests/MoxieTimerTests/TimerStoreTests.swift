@@ -106,19 +106,28 @@ final class TimerStoreTests: MoxieTestCase {
         XCTAssertEqual(saved.end.timeIntervalSince1970.truncatingRemainder(dividingBy: 1), 0)
     }
 
-    /// Not in review mode and no client configured: the only path available (`log`/`send`) must throw
-    /// `notConfigured` rather than touch the network, since settings have no API key in this test.
-    func testStopAndSaveWithoutClientOrConfigSurfacesError() async {
-        let (timer, _, _) = makeTimer(holdForReview: false)
+    func testNewTimerClearsPreviousStopReceiptInBothLayouts() async {
+        let (timer, history, _) = makeTimer(holdForReview: true)
+        timer.start()
+        timer.setDuration(24)
+        await timer.stopAndSave()
+        XCTAssertNotNil(timer.notice)
+        XCTAssertNotNil(timer.lastStopMessage)
+        timer.start()
+        XCTAssertNotNil(timer.session)
+        XCTAssertNil(timer.notice)
+        XCTAssertNil(timer.lastStopMessage)
+        XCTAssertEqual(history.pending.count, 1)
+    }
+
+    func testStopWithoutClientOrConfigurationHoldsLocally() async {
+        let (timer, history, _) = makeTimer(holdForReview: false)
         timer.start()
         timer.setDuration(60)
-
         await timer.stopAndSave()
-
-        // No client → `send` throws `.missingClientOrProject` before ever touching the network.
-        XCTAssertNotNil(timer.lastError)
-        // The session is kept (paused) so nothing is lost.
-        XCTAssertNotNil(timer.session)
+        XCTAssertNil(timer.lastError)
+        XCTAssertNil(timer.session)
+        XCTAssertEqual(history.pending.count, 1)
     }
 
     func testHoldCurrentMovesTimeToHistoryWhenOverAMinute() {

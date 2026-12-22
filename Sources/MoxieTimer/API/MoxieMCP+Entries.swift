@@ -34,15 +34,29 @@ struct MoxieRemoteEntry: Decodable, Identifiable, Hashable {
         return 0
     }
 
+    /// How long the entry was paused, or nil when Moxie's reply doesn't say. Under a second is rounding.
+    var paused: TimeInterval? {
+        guard let start, let end, let durationSeconds else { return nil }
+        let gap = end.timeIntervalSince(start) - durationSeconds
+        return gap >= 1 ? gap : 0
+    }
+
+    /// This entry as a read-only row, already in Moxie.
+    var logged: LoggedEntry? {
+        guard let start else { return nil }
+        return LoggedEntry(id: "moxie-\(id)", moxieId: id, start: start, end: end ?? start.addingTimeInterval(duration),
+                           draft: draft, moxieBillable: billable, pending: nil, paused: paused)
+    }
+
     var isBillable: Bool { billable ?? true }
     /// Best-effort: true once we recognise an invoice link; false (not "unbilled confirmed") otherwise.
     var isInvoiced: Bool { invoiced == true || (invoiceId?.isEmpty == false) }
 
-    /// The same links as an entry draft (only those that come with a name).
+    /// Preserve the IDs of links even in terse ledger responses.
     var draft: EntryDraft {
         func ref(_ id: String?, _ name: String?) -> Ref? {
-            guard let id, !id.isEmpty, let name, !name.isEmpty else { return nil }
-            return Ref(id: id, name: name)
+            guard let id, !id.isEmpty else { return nil }
+            return Ref(id: id, name: name.flatMap { $0.isEmpty ? nil : $0 } ?? Ref.unresolvedName)
         }
         return EntryDraft(client: ref(clientId, clientName), project: ref(projectId, projectName), task: ref(taskId, taskName),
                           ticket: ref(ticketId, ticketName), notes: notes ?? "", billable: billable ?? true)
@@ -65,11 +79,11 @@ extension MoxieMCP {
                 "limit": pageSize,
                 "cursor": cursor,
             ]
-            let page = Self.decodeEntries(from: try await callTool("time_entries_list", args))
+            let page = try Self.decodeEntries(from: try await callTool("time_entries_list", args))
             all += page
             guard page.count == pageSize else { break }
             cursor += page.count
-            if all.count > 2000 { break }  // guard against an unexpected non-terminating cursor
+            if all.count > 2000 { throw MCPError.unreadable }  // guard against an unexpected non-terminating cursor
         }
         return all
     }
@@ -119,22 +133,31 @@ extension MoxieMCP {
 
     /// Finds the array of entries in a `time_entries_list` reply: tries common container keys first, then
     /// falls back to any array of dicts that look like entries (every element has an `id`).
-    private static func decodeEntries(from object: [String: Any]) -> [MoxieRemoteEntry] {
+    static func decodeEntries(from object: [String: Any]) throws -> [MoxieRemoteEntry] {
+        func decoded(_ dicts: [[String: Any]]) throws -> [MoxieRemoteEntry] {
+            let entries = dicts.compactMap(decodeEntry)
+            guard entries.count == dicts.count, entries.allSatisfy({ !$0.id.isEmpty && $0.start != nil }) else {
+                throw MCPError.unreadable
+            }
+            return entries
+        }
         func asEntryDicts(_ array: [Any]) -> [[String: Any]]? {
             let dicts = array.compactMap { $0 as? [String: Any] }
             guard dicts.count == array.count, !dicts.isEmpty, dicts.allSatisfy({ $0["id"] != nil }) else { return nil }
             return dicts
         }
         for key in ["items", "entries", "timeEntries", "data", "results"] {
-            if let array = object[key] as? [Any], let dicts = asEntryDicts(array) {
-                return dicts.compactMap(decodeEntry)
+            if let array = object[key] as? [Any] {
+                if array.isEmpty { return [] }
+                guard let dicts = asEntryDicts(array) else { throw MCPError.unreadable }
+                return try decoded(dicts)
             }
         }
         for value in object.values {
             if let array = value as? [Any], let dicts = asEntryDicts(array) {
-                return dicts.compactMap(decodeEntry)
+                return try decoded(dicts)
             }
         }
-        return []
+        throw MCPError.unreadable
     }
 }

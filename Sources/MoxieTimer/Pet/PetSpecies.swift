@@ -56,12 +56,6 @@ struct PetCritter: View {
             let float: Double = species == .ghost ? sin(time * 1.6) * s * 0.05 : 0
 
             ZStack {
-                if accessory == .halo {
-                    Ellipse()
-                        .stroke(Color(red: 1, green: 0.84, blue: 0.3), lineWidth: s * 0.05)
-                        .frame(width: s * 0.5, height: s * 0.14)
-                        .offset(y: -s * (0.48 + lift))
-                }
                 creature(s)
                     .shadow(color: aura.opacity(expression == .idle ? 0.35 : 0.6), radius: s * 0.12, y: s * 0.03)
                 PetAccessoryView(accessory: accessory, size: s, lift: lift)

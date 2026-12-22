@@ -33,6 +33,8 @@ final class ReportStore {
         var done: Set<String> = []
         var reminders: [String: String] = [:]
         var records: [ReportRecord] = []
+        /// Maintenance that isn't needed this cycle. Optional: older files don't have it.
+        var skipped: Set<String>?
     }
     private var ledger = Ledger()
     private(set) var busy = false
@@ -51,6 +53,8 @@ final class ReportStore {
     @ObservationIgnored private let renderer: (Ref, ReportCycle, ReportPayload) async throws -> URL
     @ObservationIgnored private let mailer: (ReportPlan, ReportCycle, URL, Bool) throws -> Void
     @ObservationIgnored var notify: (String) -> Void = { _ in }
+    /// Called after an entry was changed in Moxie, so the copy on this Mac follows.
+    @ObservationIgnored var edited: (ReportEntry, ReportEntryChange) -> Void = { _, _ in }
     @ObservationIgnored private var scheduler: Timer?
 
     init(source: ReportSource, connected: @escaping () -> Bool,
@@ -130,12 +134,86 @@ final class ReportStore {
     func reminders(at now: Date, onlyDue: Bool = false) -> [SLAReminder] {
         plans.flatMap { plan in
             plan.sla.map { SLAReminder(plan: plan, project: $0, cycle: plan.current(now), done: ledger.done) }
-        }.filter { !onlyDue || $0.due(at: now) }.sorted { $0.cycle.end < $1.cycle.end }
+        }.filter { !onlyDue || ($0.due(at: now) && !isSkipped($0)) }.sorted { $0.cycle.end < $1.cycle.end }
     }
 
     func toggle(_ work: SLAWork, in reminder: SLAReminder) {
         let id = reminder.completionID(work)
         commit { if $0.done.remove(id) == nil { $0.done.insert(id) } }
+    }
+
+    func isSkipped(_ reminder: SLAReminder) -> Bool { ledger.skipped?.contains(reminder.id) == true }
+
+    /// "Not needed this month": the reminder and its dot go away until the next cycle.
+    func skip(_ reminder: SLAReminder, _ skip: Bool = true) {
+        commit { state in
+            var ids = state.skipped ?? []
+            if skip { ids.insert(reminder.id) } else { ids.remove(reminder.id) }
+            state.skipped = ids
+        }
+    }
+
+    /// Ticks off everything on a checklist.
+    func finish(_ reminder: SLAReminder) {
+        commit { state in for work in reminder.remaining { state.done.insert(reminder.completionID(work)) } }
+    }
+
+    /// What the dots on Reports stand for: checklists that are due, and reports that need a look.
+    func signals(at now: Date, client: String? = nil) -> Set<String> {
+        let due = reminders(at: now, onlyDue: true).filter { client == nil || $0.plan.id == client }.map { "due:" + $0.id }
+        let reports = client == nil ? records.filter { $0.status == .verify || $0.status == .blocked }.map { "report:" + $0.id.uuidString } : []
+        return Set(due + reports)
+    }
+
+    /// Changes finished entries in Moxie, then reads the period again so the totals are Moxie's own.
+    /// Returns false when something stayed as it was; `problem` says why.
+    @discardableResult
+    func edit(_ changes: [(entry: ReportEntry, change: ReportEntryChange)], plan: ReportPlan, cycle: ReportCycle) async -> Bool {
+        guard !busy else { return false }
+        guard connected() else { problem = "Connect Moxie MCP to change entries."; return false }
+        let work = changes.compactMap { item in item.change.arguments(for: item.entry).map { (item.entry, item.change, $0) } }
+        guard !work.isEmpty else { return true }
+        busy = true
+        problem = nil
+        message = nil
+        defer { busy = false }
+        var done = 0
+        var failure: String?
+        for (entry, change, arguments) in work {
+            do {
+                _ = try await source.read("time_entries_update", arguments, intent: "Correct the project, billing or notes of a finished entry.")
+                done += 1
+                edited(entry, change)
+            } catch {
+                failure = error.localizedDescription
+                break
+            }
+        }
+        let key = plan.id + cycle.key
+        previews = previews.filter { $0.key == key }
+        if done > 0 {
+            do {
+                let fresh = try await fetch(plan, cycle, keepShowing: true)
+                // Trust Moxie's answer over ours: say so if a change didn't stick.
+                let rows = Dictionary(uniqueKeysWithValues: fresh.payload.timeEntries.map { ($0.id, $0) })
+                let ignored = work.prefix(done).filter { entry, change, _ in
+                    guard let row = rows[entry.id] else { return false }
+                    return (row.billable ?? true) != change.billable || (row.hasProject ? row.projectId : nil) != change.project?.id
+                }
+                if failure == nil, !ignored.isEmpty { failure = "Moxie kept \(ignored.count == 1 ? "one entry" : "\(ignored.count) entries") as it was." }
+                let moved = work.prefix(done).filter { rows[$0.0.id] == nil }.count
+                message = (done == 1 ? "Entry updated in Moxie." : "\(done) entries updated in Moxie.") +
+                    (moved > 0 ? " \(moved) moved to a project that isn’t in this report." : "")
+            } catch {
+                previews[key] = nil
+                failure = (failure.map { $0 + " " } ?? "Saved in Moxie. ") + "The hours didn’t reload: " + error.localizedDescription
+            }
+        }
+        if let failure {
+            problem = done > 0 && done < work.count ? "\(done) of \(work.count) entries updated, then: " + failure : failure
+            message = nil
+        }
+        return failure == nil
     }
 
     func loadClients() async {
@@ -167,8 +245,8 @@ final class ReportStore {
         }?.url
     }
 
-    private func fetch(_ plan: ReportPlan, _ cycle: ReportCycle) async throws -> ReportSnapshot {
-        previews[plan.id + cycle.key] = nil
+    private func fetch(_ plan: ReportPlan, _ cycle: ReportCycle, keepShowing: Bool = false) async throws -> ReportSnapshot {
+        if !keepShowing { previews[plan.id + cycle.key] = nil }
         guard connected() else { throw ReportProblem("Connect Moxie MCP for verified client reports.") }
         let snapshot = try await source.snapshot(plan: plan, cycle: cycle)
         guard connected() else { throw ReportProblem("Moxie disconnected during download.") }
@@ -176,7 +254,7 @@ final class ReportStore {
         var seen = Set<String>()
         discoveredProjects[plan.id] = (snapshot.discovered + (discoveredProjects[plan.id] ?? []))
             .filter { seen.insert($0.id).inserted }
-        if previews.count >= 6 { previews.removeAll() }
+        if previews.count >= 6, !keepShowing { previews.removeAll() }
         previews[plan.id + cycle.key] = snapshot
         return snapshot
     }

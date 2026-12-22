@@ -7,13 +7,14 @@ struct PetView: View {
     var size: CGFloat = 38
     var expression: PetStore.Expression?
     var species: PetSpecies?
+    var accessory: PetAccessory?
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reducedMotion)) { context in
             PetBlob(
                 expression: expression ?? pet.expression,
                 mood: pet.mood,
-                accessory: pet.accessory,
+                accessory: accessory ?? pet.accessory,
                 time: reducedMotion ? 0 : context.date.timeIntervalSinceReferenceDate,
                 species: species ?? pet.species,
                 level: pet.level
@@ -72,13 +73,6 @@ struct PetBlob: View {
             let shake: Double = expression == .upset ? sin(time * 30) * s * 0.03 : 0
 
             ZStack {
-                if accessory == .halo {
-                    Ellipse()
-                        .stroke(Color(red: 1, green: 0.84, blue: 0.3), lineWidth: s * 0.05)
-                        .frame(width: s * 0.5, height: s * 0.14)
-                        .offset(y: -s * 0.46)
-                }
-
                 BlobShape(time: time, amplitude: motion.amplitude, speed: motion.speed)
                     .fill(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
                     .overlay(
@@ -122,50 +116,6 @@ struct PetBlob: View {
         }
     }
 
-}
-
-/// Accessory drawn relative to the pet's head; `lift` moves it up for taller pets.
-struct PetAccessoryView: View {
-    let accessory: PetAccessory
-    let size: CGFloat
-    var lift: CGFloat = 0
-
-    @ViewBuilder
-    var content: some View {
-        let s = size
-        switch accessory {
-        case .none, .halo:
-            EmptyView()
-        case .sparkle:
-            Text("✨").font(.system(size: s * 0.26)).offset(x: s * 0.36, y: -s * 0.36)
-        case .bow:
-            Text("🎀").font(.system(size: s * 0.3)).offset(x: s * 0.22, y: -s * 0.4)
-        case .sprout:
-            Text("🌱").font(.system(size: s * 0.3)).offset(y: -s * 0.5)
-        case .beanie:
-            VStack(spacing: -s * 0.03) {
-                Circle().fill(.white).frame(width: s * 0.13)
-                UnevenRoundedRectangle(topLeadingRadius: s * 0.28, topTrailingRadius: s * 0.28)
-                    .fill(Color(red: 0.85, green: 0.3, blue: 0.35))
-                    .frame(width: s * 0.58, height: s * 0.22)
-                RoundedRectangle(cornerRadius: s * 0.04)
-                    .fill(Color(red: 0.7, green: 0.2, blue: 0.27))
-                    .frame(width: s * 0.64, height: s * 0.08)
-            }
-            .offset(y: -s * 0.33)
-        case .scarf:
-            Capsule()
-                .fill(Color(red: 0.95, green: 0.45, blue: 0.3))
-                .frame(width: s * 0.72, height: s * 0.12)
-                .offset(y: s * 0.3)
-        case .crown:
-            Text("👑").font(.system(size: s * 0.32)).offset(y: -s * 0.48)
-        }
-    }
-
-    var body: some View {
-        content.offset(y: -size * lift)
-    }
 }
 
 struct PetFace: View {

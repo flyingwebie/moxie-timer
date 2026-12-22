@@ -23,6 +23,63 @@ struct ReportEntry: Codable, Equatable, Identifiable {
     var taskName: String?
     var ticketName: String?
     var notes: String?
+    var billable: Bool?
+
+    var hasProject: Bool { !(projectId ?? "").isEmpty }
+    var title: String {
+        [taskName, ticketName, notes].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? "No description"
+    }
+}
+
+/// What someone changed on a finished entry from Reports.
+struct ReportEntryChange: Equatable {
+    var project: Ref?
+    var billable: Bool
+    var notes: String
+
+    init(_ entry: ReportEntry) {
+        project = entry.hasProject ? Ref(id: entry.projectId!, name: entry.projectName ?? Ref.unresolvedName) : nil
+        billable = entry.billable ?? true
+        notes = entry.notes ?? ""
+    }
+
+    /// Moxie links time to a project or to a ticket, never both; and a task belongs to one project.
+    /// The name of a link that has to go is kept in the notes, so the report still says what the work was.
+    func dropped(from entry: ReportEntry) -> String? {
+        guard project?.id != ReportEntryChange(entry).project?.id else { return nil }
+        let name = project != nil && !(entry.ticketName ?? "").isEmpty ? entry.ticketName : entry.taskName
+        return name.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+    }
+
+    /// The notes as they'll be saved.
+    func savedNotes(for entry: ReportEntry) -> String {
+        let text = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let name = dropped(from: entry), !text.localizedCaseInsensitiveContains(name) else { return text }
+        return text.isEmpty ? name : name + ": " + text
+    }
+
+    /// Only the fields that differ, so nothing else in Moxie is touched. Nil when there's nothing to save.
+    func arguments(for entry: ReportEntry) -> [String: Any]? {
+        let old = ReportEntryChange(entry)
+        var args: [String: Any] = [:]
+        var clear: [String] = []
+        if project?.id != old.project?.id {
+            if let project {
+                args["projectId"] = project.id
+                if !(entry.ticketName ?? "").isEmpty { clear.append("ticketId") }
+            } else { clear.append("projectId") }
+            if !(entry.taskName ?? "").isEmpty { clear.append("taskId") }
+        }
+        if billable != old.billable { args["billable"] = billable }
+        let text = savedNotes(for: entry)
+        if text != old.notes.trimmingCharacters(in: .whitespacesAndNewlines) {
+            if text.isEmpty { clear.append("notes") } else { args["notes"] = text }
+        }
+        if !clear.isEmpty { args["clearFields"] = clear }
+        guard !args.isEmpty else { return nil }
+        args["timeEntryId"] = entry.id
+        return args
+    }
 }
 
 struct ReportPayload: Encodable {
@@ -132,7 +189,7 @@ extension ReportSource {
             if item.timerEnd != nil { usage[id, default: 0] += item.durationSeconds ?? 0 }
             if let name = item.projectName, !name.isEmpty { discovered[id] = name }
         }
-        let ordered = unique.values.filter { plan.includes($0.projectId) }.sorted { $0.timerStart < $1.timerStart }
+        let ordered = unique.values.filter { plan.includes($0.projectId) }.sorted { ($0.timerStart, $0.id) < ($1.timerStart, $1.id) }
         var projects: [ReportProject.Metadata] = []
         let ids = Set(plan.selection?.projects.map(\.id) ??
                       (ordered.compactMap(\.projectId).filter { !$0.isEmpty } + plan.projects.map(\.id)))

@@ -9,8 +9,16 @@ import Observation
 final class CallDetector {
     /// In a call right now (detected or switched on by hand).
     private(set) var inCall = false
+    /// When the current call started (for showing elapsed duration and long manual-call reminders).
+    private(set) var callStartedAt: Date?
     /// Apps currently using the microphone (after the ignore list), for display.
     private(set) var micApps: [String] = []
+
+    /// True if manual call mode has been left on longer than `threshold` (default 2 hours).
+    func isLongManualCall(at now: Date, threshold: TimeInterval = 2 * 3600) -> Bool {
+        guard manualCall, let started = callStartedAt else { return false }
+        return now.timeIntervalSince(started) >= threshold
+    }
 
     /// "I'm in a call" from the menu bar, for calls the detection can't see.
     var manualCall = false {
@@ -75,7 +83,12 @@ final class CallDetector {
         let newValue = manualCall || (settings.detectCalls && detected && !dismissedDetection)
         if newValue != inCall {
             inCall = newValue
-            if !newValue { manualCall = false }
+            if newValue {
+                callStartedAt = now
+            } else {
+                callStartedAt = nil
+                manualCall = false
+            }
             onChange?()
         }
     }
@@ -92,7 +105,7 @@ final class CallDetector {
     /// Names of apps (other than this one) currently capturing audio input, minus ignored ones.
     static func microphoneUsers(ignoring ignored: [String]) -> [String] {
         if #available(macOS 14.2, *) {
-            return processesUsingInput().filter { app in
+            return processes(using: kAudioProcessPropertyIsRunningInput).filter { app in
                 !ignored.contains { isMatch($0, name: app.name, bundleId: app.bundleId) }
             }
             .map(\.name)
@@ -117,6 +130,9 @@ final class CallDetector {
         update(now: .now)
     }
 
+    /// Asked right now, also in a call's first seconds and with call detection off.
+    var micInUse: Bool { inCall || !Self.microphoneUsers(ignoring: ignoreList).isEmpty }
+
     /// Everything using the mic, ignored or not, for the Settings list.
     var allMicApps: [String] { Self.microphoneUsers(ignoring: []) }
 
@@ -124,8 +140,9 @@ final class CallDetector {
         ignoreList.contains { Self.isMatch($0, name: name, bundleId: "") }
     }
 
+    /// Other apps using the microphone or playing sound, depending on the property asked for.
     @available(macOS 14.2, *)
-    private static func processesUsingInput() -> [(name: String, bundleId: String)] {
+    static func processes(using running: AudioObjectPropertySelector) -> [(name: String, bundleId: String)] {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyProcessObjectList,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -140,7 +157,7 @@ final class CallDetector {
         }
         let me = ProcessInfo.processInfo.processIdentifier
         return objects.compactMap { object -> (String, String)? in
-            guard uint32(object, kAudioProcessPropertyIsRunningInput) == 1 else { return nil }
+            guard uint32(object, running) == 1 else { return nil }
             let pid = pid_t(bitPattern: uint32(object, kAudioProcessPropertyPID) ?? 0)
             guard pid != me else { return nil }
             let bundleId = string(object, kAudioProcessPropertyBundleID) ?? ""
@@ -165,7 +182,7 @@ final class CallDetector {
         return uint32(device, kAudioDevicePropertyDeviceIsRunningSomewhere) == 1
     }
 
-    private static func uint32(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
+    static func uint32(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var value: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)

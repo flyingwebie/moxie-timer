@@ -7,9 +7,11 @@ struct TimerTab: View {
     @Environment(Clock.self) private var clock
 
     @State private var showingRate = false
+    @State private var pendingAssignment = false
     @State private var confirmingDiscard = false
     @State private var durationText = ""
     @FocusState private var durationFocused: Bool
+    @FocusState private var titleFocused: Bool
 
     var body: some View {
         @Bindable var timer = timer
@@ -34,39 +36,34 @@ struct TimerTab: View {
                 ) { if let item = timer.selected, !item.session.isRunning { ui.resume(item, timer: timer) } else { timer.toggle() } }
             }
 
-            if let session = timer.session {
-                Text(timer.draft.title).font(.title2.bold())
-                TextField("Next step", text: Binding(get: { timer.draft.nextStep ?? "" }, set: { timer.draft.nextStep = $0 }))
-                    .textFieldStyle(.roundedBorder)
-                Toggle("Background task", isOn: Binding(get: { timer.draft.background == true }, set: { timer.draft.background = $0 }))
+            // Editable title / notes right at the top so naming an "Untitled" timer is immediate.
+            VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Button("Edit rate") { showingRate = true }.disabled(timer.draft.client == nil).buttonStyle(.link)
-                        .popover(isPresented: $showingRate) { RateEditor(draft: timer.draft).padding().frame(width: 350) }
+                    CapsLabel(timer.draft.task == nil && timer.draft.ticket == nil ? "Title / Notes" : "Notes")
                     Spacer()
-                    Button("Focus options & finish task") { ui.home(.focus) }.buttonStyle(.link)
-                        .disabled(focus.block != nil && timer.selectedID != focus.block?.ownerID)
-                }
-                if let idle = session.excludedIdle, let id = timer.selectedID {
-                    Button("Restore \(DurationFormat.short(idle.reduce(0) { $0 + $1.duration })) of idle time") {
-                        timer.restoreIdle(id)
-                    }.buttonStyle(.link)
-                }
-                DisclosureGroup("Adjust time") { adjustBox(session: session, now: now) }
-
-                if focus.block == nil {
-                    Button {
-                        focus.startFromTimer()
-                        ui.route = .block
-                    } label: {
-                        Label("Focus on this · \(focus.suggestedMinutes) min block", systemImage: "scope")
-                            .frame(maxWidth: .infinity)
+                    if let linked = timer.draft.task?.name ?? timer.draft.ticket?.name {
+                        Label(linked, systemImage: timer.draft.ticket != nil ? "ticket" : "checklist")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.navy)
+                            .lineLimit(1)
                     }
-                    .buttonStyle(ChipButtonStyle())
-                    .help("Turn this timer into a focus block with a countdown and a break at the end")
-                } else if let block = focus.block, block.isWorking {
-                    Button("Show active focus block") { ui.route = .block }.buttonStyle(.link)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.running)
+                }
+                FieldBox {
+                    HStack(spacing: 8) {
+                        Image(systemName: "pencil").font(.system(size: 12)).foregroundStyle(Theme.navy)
+                        TextField(
+                            timer.draft.task == nil && timer.draft.ticket == nil ? "What are you working on?" : "Add notes about this work…",
+                            text: $timer.draft.notes
+                        )
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 15, weight: .medium))
+                        .focused($titleFocused)
+                        if !timer.draft.notes.isEmpty {
+                            Button { timer.draft.notes = "" } label: {
+                                Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(Theme.faint)
+                            }.buttonStyle(.plain)
+                        }
+                    }
                 }
             }
 
@@ -74,7 +71,53 @@ struct TimerTab: View {
                 SuggestionChip()
             }
 
-            EntryFields(draft: $timer.draft)
+            if let item = timer.selected {
+                ClockAssignmentEditor(item: item, compact: false, onPendingChange: { pendingAssignment = $0 }).id(item.id)
+                if pendingAssignment {
+                    Text("Save or cancel the assignment before stopping.").font(.callout).foregroundStyle(Theme.muted)
+                }
+            } else {
+                EntryFields(draft: $timer.draft, showNotes: false)
+            }
+
+            if let session = timer.session {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("Next step (optional)", text: Binding(get: { timer.draft.nextStep ?? "" }, set: { timer.draft.nextStep = $0 }))
+                        .textFieldStyle(.roundedBorder)
+                    HStack {
+                        Toggle("Background task", isOn: Binding(get: { timer.draft.background == true }, set: { timer.draft.background = $0 }))
+                            .toggleStyle(.switch).tint(Theme.navy).controlSize(.mini).font(.system(size: 12))
+                            .help("An export or other background job won't silence missed timer reminders.")
+                        Spacer()
+                        Button("Edit rate") { showingRate = true }.disabled(timer.draft.client == nil).buttonStyle(.link)
+                            .popover(isPresented: $showingRate) { RateEditor(draft: timer.draft).padding().frame(width: 350) }
+                        Button("Focus & finish") { ui.home(.focus) }.buttonStyle(.link)
+                            .disabled(focus.block != nil && timer.selectedID != focus.block?.ownerID)
+                    }
+                    if let idle = session.excludedIdle, let id = timer.selectedID {
+                        Button("Restore \(DurationFormat.short(idle.reduce(0) { $0 + $1.duration })) of idle time") {
+                            timer.restoreIdle(id)
+                        }.buttonStyle(.link)
+                    }
+                    DisclosureGroup("Adjust time") { adjustBox(session: session, now: now) }
+
+                    if focus.block == nil {
+                        Button {
+                            focus.startFromTimer()
+                            ui.route = .block
+                        } label: {
+                            Label("Focus on this · \(focus.suggestedMinutes) min block", systemImage: "scope")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(ChipButtonStyle())
+                        .help("Turn this timer into a focus block with a countdown and a break at the end")
+                    } else if let block = focus.block, block.isWorking {
+                        Button("Show active focus block") { ui.route = .block }.buttonStyle(.link)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.running)
+                    }
+                }
+            }
 
             if let error = timer.lastError {
                 ErrorBanner(message: error) { timer.lastError = nil }
@@ -83,7 +126,13 @@ struct TimerTab: View {
             footer
         }
         .padding(16)
-        .onAppear { syncDurationText(now) }
+        .onAppear {
+            syncDurationText(now)
+            if ui.focusDetailsTitle || timer.draft.isUntitled {
+                ui.focusDetailsTitle = false
+                titleFocused = true
+            }
+        }
         .onChange(of: now) { _, newValue in syncDurationText(newValue) }
     }
 
@@ -130,6 +179,7 @@ struct TimerTab: View {
             HStack(spacing: 6) {
                 ForEach([-15, -5, 5, 15], id: \.self) { minutes in
                     Button(minutes < 0 ? "−\(-minutes)m" : "+\(minutes)m") {
+                        durationFocused = false
                         timer.adjust(by: TimeInterval(minutes * 60))
                         syncDurationText(.now, force: true)
                     }
@@ -154,7 +204,7 @@ struct TimerTab: View {
 
     @ViewBuilder
     private var footer: some View {
-        if timer.session != nil {
+        if let id = timer.selectedID {
             HStack {
                 Button(role: .destructive) { confirmingDiscard = true } label: {
                     Label("Discard", systemImage: "trash")
@@ -163,11 +213,11 @@ struct TimerTab: View {
                 }
                 .buttonStyle(.plain)
                 .confirmationDialog("Discard this timer and all of its time?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-                    Button("Discard timer", role: .destructive) { timer.discard(); ui.home() }
+                    Button("Discard timer", role: .destructive) { guard timer.selectedID == id else { return }; timer.discard(); ui.home() }
                     Button("Cancel", role: .cancel) {}
                 }
                 Spacer()
-                Button { Task { await timer.stopAndSave(); if timer.lastError == nil { ui.home() } } } label: {
+                Button { timer.requestStop(id); ui.home() } label: {
                     HStack(spacing: 8) {
                         if timer.isSaving {
                             ProgressView().controlSize(.small).tint(.white)
@@ -179,7 +229,7 @@ struct TimerTab: View {
                     .frame(width: 190)
                 }
                 .buttonStyle(PrimaryButtonStyle())
-                .disabled(timer.isSaving)
+                .disabled(timer.isSaving || pendingAssignment)
             }
         } else {
             Button { timer.start() } label: {

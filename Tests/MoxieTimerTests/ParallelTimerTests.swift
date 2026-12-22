@@ -196,7 +196,7 @@ final class ParallelTimerTests: MoxieTestCase {
 
     func testPhraseRotationPrivacyAndQuietHours() throws {
         var prefs = PromptPreferences()
-        XCTAssertEqual(Moment.allCases.flatMap(\.templates).count,44)
+        XCTAssertEqual(Moment.allCases.flatMap(\.templates).count,48)
         prefs.retired.insert(Moment.change.templates[0])
         prefs.favorites.insert(Moment.change.templates[2])
         let lines = (1...5).compactMap { _ in prefs.next(.change, facts: .sample) }
@@ -213,10 +213,31 @@ final class ParallelTimerTests: MoxieTestCase {
 }
 
 @MainActor
-private final class FakeMirror: TimerMirrorService {
+final class FakeMirror: TimerMirrorService {
     var current: MoxieTimeEntry?
     var calls: [String] = []
     var offline = false
+    var ineffective = false
+    var failCorrection = false
+    var unexpectedStop: MoxieTimeEntry?
+    var missingResponse = false
+    var failReadback = false
+    var onRead: (() -> Void)?
+    var delay: Duration?
+    var onDiscard: (() -> Void)?
+    func timerStop() async throws -> MoxieTimeEntry? {
+        calls.append("stop")
+        current = nil
+        return unexpectedStop ?? remote("saved")
+    }
+    func updateEntry(id: String, start: Date, end: Date, draft: EntryDraft) async throws -> MoxieTimeEntry? {
+        calls.append("update")
+        if failCorrection { throw URLError(.timedOut) }
+        let data: [String: Any] = ["id": id, "clientId": "A", "billable": true,
+                                   "timerStart": start.formatted(.iso8601), "timerEnd": end.formatted(.iso8601)]
+        entries = [try JSONDecoder().decode(MoxieRemoteEntry.self, from: JSONSerialization.data(withJSONObject: data))]
+        return nil
+    }
     var entries: [MoxieRemoteEntry] = []
 
     func remote(_ id: String, paused: Bool = false) -> MoxieTimeEntry {
@@ -228,24 +249,33 @@ private final class FakeMirror: TimerMirrorService {
 
     func createStandaloneTime(_ entry: LoggedEntry) async throws -> TimerEvent {
         calls.append("save:" + (entry.draft.standaloneID ?? "missing"))
+        if missingResponse { return TimerEvent(id: nil, billable: nil) }
         return TimerEvent(id: "saved", billable: entry.isBillable)
     }
 
     func timerGet() async throws -> MoxieTimeEntry? {
         if offline { throw URLError(.notConnectedToInternet) }
-        return current
+        let snapshot = current
+        let read = onRead
+        onRead = nil
+        read?()
+        return snapshot
     }
 
     func timerStart(_ draft: EntryDraft) async throws -> MoxieTimeEntry? {
         calls.append("start")
+        if let delay { try await Task.sleep(for: delay) }
         current = remote("mine")
         return current
     }
 
     func timerPause() async throws { calls.append("pause") }
     func timerResume() async throws { calls.append("resume") }
-    func timerDiscard() async throws { calls.append("discard"); current = nil }
-    func listEntries(earliest: Date, latest: Date) async throws -> [MoxieRemoteEntry] { entries }
+    func timerDiscard() async throws { calls.append("discard"); if !ineffective { current = nil }; onDiscard?() }
+    func listEntries(earliest: Date, latest: Date) async throws -> [MoxieRemoteEntry] {
+        if failReadback { throw URLError(.timedOut) }
+        return entries
+    }
 }
 
 extension ParallelTimerTests {
@@ -425,5 +455,226 @@ extension ParallelTimerTests {
         do { _ = try await timer.send(item); XCTFail("allowed remote overlap") }
         catch LogError.conflict { }
         XCTAssertEqual(history.pending, [item])
+    }
+}
+
+extension ParallelTimerTests {
+    func testReleaseRequiresReadbackAndSurvivesRelaunch() async throws {
+        let remote = FakeMirror()
+        remote.ineffective = true
+        let (timer, live, history) = linked(remote)
+        await live.waitForQueue()
+        await timer.stopAndSave()
+        XCTAssertTrue(history.pending.first?.needsVerification == true)
+        XCTAssertEqual(live.syncIssue, "Still running in Moxie")
+        let restored = TimerStore(settings: makeSettings(), history: HistoryStore())
+        let second = MoxieLiveTimer(skipKeychainForTesting: true, service: remote)
+        restored.live = second
+        second.timer = restored
+        second.poll()
+        await second.waitForQueue()
+        XCTAssertNil(second.pendingRemote)
+        XCTAssertTrue(restored.clocks.isEmpty)
+        let request = try XCTUnwrap(restored.recovery.first?.mirrorStop)
+        XCTAssertTrue(second.canRetry(request))
+        XCTAssertEqual(remote.calls, ["start", "discard"])
+        remote.ineffective = false
+        await second.finishMirror(request.owner, retry: true)
+        XCTAssertTrue(restored.recovery.isEmpty)
+        XCTAssertTrue(restored.history.pending.first?.editable == true)
+    }
+
+    func testTwoHoursFiftyTwoMinutesOfDriftShowsImmediately() async throws {
+        let remote = FakeMirror()
+        let (timer, live, _) = linked(remote)
+        await live.waitForQueue()
+        timer.setDuration(5968)
+        let start = Date.now.addingTimeInterval(-16302).formatted(.iso8601)
+        let data = try JSONSerialization.data(withJSONObject: ["id":"mine","timerStart":start,"clientId":"A"])
+        remote.current = try JSONDecoder().decode(MoxieTimeEntry.self, from: data)
+        live.poll()
+        await live.waitForQueue()
+        XCTAssertTrue(live.hasDrift)
+        XCTAssertEqual(try XCTUnwrap(timer.session).elapsed(at: .now), 5968, accuracy: 2)
+        await timer.stopAndSave()
+        XCTAssertFalse(timer.recovery.isEmpty)
+        XCTAssertEqual(remote.calls, ["start"])
+    }
+
+    func testRejectedPauseStaysPausedAfterReconnect() async throws {
+        let remote = FakeMirror()
+        let (timer, live, _) = linked(remote)
+        await live.waitForQueue()
+        remote.offline = true
+        timer.pause()
+        await live.waitForQueue()
+        remote.offline = false
+        live.poll()
+        await live.waitForQueue()
+        XCTAssertEqual(timer.selected?.pendingRunning, false)
+        XCTAssertFalse(try XCTUnwrap(timer.session).isRunning)
+        XCTAssertEqual(live.syncIssue, "Pause unconfirmed")
+        remote.current = remote.remote("mine", paused: true)
+        live.poll()
+        await live.waitForQueue()
+        XCTAssertNil(timer.selected?.pendingRunning)
+    }
+
+    func testImmediateDoubleStopWaitsForStartAndCommitsOnce() async throws {
+        let remote = FakeMirror()
+        remote.delay = .milliseconds(50)
+        let (timer, live, history) = linked(remote)
+        let id = try XCTUnwrap(timer.selectedID)
+        let first = Task { await timer.stopAndSave(id) }
+        await Task.yield()
+        live.poll()
+        await timer.stopAndSave(id)
+        _ = await first.value
+        XCTAssertEqual(remote.calls, ["start","discard"])
+        XCTAssertEqual(history.pending.count, 1)
+        XCTAssertTrue(history.pending[0].editable)
+    }
+
+    func testDirectStopLinksOnceOrLocksOnCorrectionFailure() async throws {
+        let remote = FakeMirror()
+        let (timer, live, history) = linked(remote)
+        timer.settings.holdForReview = false
+        await live.waitForQueue()
+        await timer.stopAndSave()
+        XCTAssertEqual(history.entries.first?.moxieId, "saved")
+        XCTAssertTrue(history.pending.isEmpty)
+        XCTAssertEqual(remote.calls, ["start", "stop", "update"])
+        timer.begin(EntryDraft(client: makeRef("A")), choice: .parallel, since: .now.addingTimeInterval(-2))
+        timer.setStart(.now.addingTimeInterval(-2))
+        // Use a clean ledger for the second synthetic request.
+        history.remove(try XCTUnwrap(history.entries.first))
+        remote.entries = []
+        remote.failCorrection = true
+        await live.waitForQueue()
+        await timer.stopAndSave()
+        XCTAssertEqual(history.pending.first?.moxieId, "saved")
+        XCTAssertEqual(history.pending.first?.needsVerification, true)
+        _ = await timer.sendPending()
+        XCTAssertEqual(remote.calls, ["start","stop","update","start","stop","update"])
+    }
+
+    func testChangedIdentityAndAccountNeverReleaseAnUnrelatedClock() async {
+        let remote = FakeMirror()
+        let (timer, live, _) = linked(remote)
+        await live.waitForQueue()
+        remote.current = remote.remote("another")
+        await timer.stopAndSave()
+        XCTAssertEqual(remote.calls, ["start"])
+        XCTAssertFalse(timer.recovery.isEmpty)
+        timer.settings.userEmail = "other@example.test"
+        remote.current = remote.remote("mine")
+        live.poll()
+        await live.waitForQueue()
+        XCTAssertFalse(timer.recovery.isEmpty)
+        XCTAssertEqual(remote.calls, ["start"])
+    }
+}
+
+extension ParallelTimerTests {
+    func testStopReplyForAnotherClientIsNeverEdited() async throws {
+        let remote = FakeMirror()
+        let (timer, live, _) = linked(remote)
+        timer.settings.holdForReview = false
+        await live.waitForQueue()
+        let data = try JSONSerialization.data(withJSONObject: ["id":"wrong", "timerStart": Date.now.formatted(.iso8601), "clientId":"B"])
+        remote.unexpectedStop = try JSONDecoder().decode(MoxieTimeEntry.self, from: data)
+        let result = await timer.stopAndSave()
+        XCTAssertEqual(result, .unconfirmed)
+        XCTAssertEqual(remote.calls, ["start", "stop"])
+        XCTAssertNil(timer.recovery.first?.moxieId)
+    }
+
+    func testLostReadbackRecoversWithoutRepeatingStop() async throws {
+        let remote = FakeMirror()
+        let (timer, live, history) = linked(remote)
+        timer.settings.holdForReview = false
+        await live.waitForQueue()
+        remote.failReadback = true
+        await timer.stopAndSave()
+        let pending = try XCTUnwrap(history.pending.first)
+        history.verify(pending, sent: false)
+        XCTAssertEqual(timer.recovery.first?.moxieId, "saved")
+        remote.failReadback = false
+        live.poll()
+        await live.waitForQueue()
+        XCTAssertTrue(history.pending.isEmpty)
+        XCTAssertEqual(remote.calls, ["start", "stop", "update"])
+    }
+
+    func testWorkspaceChangeDuringReadPreventsMutation() async {
+        let remote = FakeMirror()
+        let (timer, live, _) = linked(remote)
+        await live.waitForQueue()
+        remote.onRead = { UserDefaults.standard.set("new-account", forKey: "timerConnectionID") }
+        await timer.stopAndSave()
+        XCTAssertEqual(remote.calls, ["start"])
+        XCTAssertFalse(timer.recovery.isEmpty)
+    }
+
+    func testUnknownStandaloneResponseAndDuplicateNonBillableEntriesStayLocked() async throws {
+        let remote = FakeMirror()
+        let history = HistoryStore()
+        let timer = TimerStore(settings: makeSettings(configured: false), history: history)
+        timer.live = MoxieLiveTimer(skipKeychainForTesting: true, service: remote)
+        let draft = makeTask(id: "personal", name: "Study").timerDraft
+        for offset in [100, 200] {
+            timer.begin(draft, choice: .parallel, since: at(offset), now: at(offset))
+            await timer.stopAndSave(at: at(offset + 60))
+        }
+        remote.missingResponse = true
+        let first = try XCTUnwrap(history.pending.first)
+        let data: [String: Any] = ["id": "existing", "taskId":"personal", "billable":false,
+                                    "timerStart": first.start.formatted(.iso8601), "timerEnd": first.end.formatted(.iso8601)]
+        let match = try JSONDecoder().decode(MoxieRemoteEntry.self, from: JSONSerialization.data(withJSONObject: data))
+        remote.entries = [match, match]
+        _ = await timer.sendPending()
+        _ = await timer.sendPending()
+        XCTAssertEqual(remote.calls, ["save:personal"])
+        XCTAssertEqual(history.pending.filter { $0.needsVerification == true }.count, 2)
+    }
+}
+
+extension ParallelTimerTests {
+    func testStopInTheVeryFirstSecondKeepsTheFractionOffTheInvoice() async throws {
+        let remote = FakeMirror()
+        let live = MoxieLiveTimer(skipKeychainForTesting: true, service: remote)
+        let history = HistoryStore()
+        let timer = TimerStore(settings: makeSettings(holdForReview: false), history: history)
+        timer.live = live
+        live.timer = timer
+        let now = Date.now.wholeSecond.addingTimeInterval(-1)
+        timer.begin(EntryDraft(client: makeRef("A")), choice: .parallel, since: now, now: now)
+        let result = await timer.stopAndSave(at: now.addingTimeInterval(0.25))
+        XCTAssertEqual(result, .held)
+        XCTAssertEqual(remote.calls, ["start", "discard"])
+        XCTAssertTrue(timer.clocks.isEmpty)
+        let held = try XCTUnwrap(history.pending.first)
+        XCTAssertEqual(held.duration, 0.25, accuracy: 0.001)
+        XCTAssertTrue(held.needsDurationReview)
+        let batch = await timer.sendPending()
+        XCTAssertEqual(batch.sent, 0)
+    }
+
+    func testUnreadableHistoryDoesNotReleaseTheMirrorOrLoseTheClock() async throws {
+        let folder = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+            .appendingPathComponent("MoxieTimer", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("history.json")
+        let damaged = Data("invalid history".utf8)
+        try damaged.write(to: file)
+        let remote = FakeMirror()
+        let (timer, live, _) = linked(remote)
+        await live.waitForQueue()
+        let outcome = await timer.stopAndSave()
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertNotNil(timer.mirrorID)
+        XCTAssertTrue(timer.session?.isRunning == true)
+        XCTAssertEqual(remote.calls, ["start"])
+        XCTAssertEqual(try Data(contentsOf: file), damaged)
     }
 }

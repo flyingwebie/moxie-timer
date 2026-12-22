@@ -17,12 +17,14 @@ struct ManualEntryView: View {
     @State private var error: String?
     @State private var didPrefill = false
     @State private var confirmingDelete = false
+    @State private var confirmingRemoval = false
     @FocusState private var durationFocused: Bool
 
     /// True once `editing` is a sent entry (local copy or one found only in Moxie) that can be edited or
     /// deleted directly in Moxie through MCP.
     private var editingIsRemote: Bool {
-        guard let id = editing?.moxieId, AppModel.shared.live.isActive else { return false }
+        guard let editing, editing.needsVerification != true, editing.id.hasPrefix("moxie-"),
+              let id = editing.moxieId, AppModel.shared.live.isActive else { return false }
         return MoxieEntriesCache.shared.entry(moxieId: id)?.isInvoiced != true
     }
 
@@ -30,7 +32,7 @@ struct ManualEntryView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Button { close() } label: {
-                    Label(editing == nil ? "Add time entry" : "Edit held entry", systemImage: "chevron.left")
+                    Label(editing == nil ? "Add time entry" : editingIsRemote ? "Edit saved entry" : "Edit before sending", systemImage: "chevron.left")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Theme.ink)
                 }
@@ -38,11 +40,11 @@ struct ManualEntryView: View {
                 WindowDragArea().frame(maxWidth: .infinity, minHeight: 24)
             }
 
-            VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
                 dateRow("Start", selection: $start)
                 dateRow("End", selection: $end)
                 VStack(alignment: .leading, spacing: 6) {
-                    CapsLabel("Duration")
+                    CapsLabel(editing?.pauseNote == nil ? "Duration" : "Start to end")
                     FieldBox {
                         TextField("1:00", text: $durationText)
                             .textFieldStyle(.plain)
@@ -51,7 +53,7 @@ struct ManualEntryView: View {
                             .onSubmit(applyDuration)
                             .onChange(of: durationFocused) { _, focused in if !focused { applyDuration() } }
                     }
-                    .frame(width: 140)
+                    .frame(width: 104)
                 }
             }
             .padding(14)
@@ -64,8 +66,12 @@ struct ManualEntryView: View {
                 ErrorBanner(message: error) { self.error = nil }
             }
 
-            if editingIsRemote {
-                Text("This entry is sent to Moxie. Changes save there too; an already-invoiced entry can't be changed.")
+            if editing != nil {
+                if let editing, let note = editing.pauseNote {
+                    Text("Moxie recorded \(DurationFormat.short(editing.duration)), with \(note). Editing here doesn’t change the pauses.")
+                        .font(.system(size: 11.5)).foregroundStyle(Theme.ink)
+                }
+                Text(editingIsRemote ? "Changes save in Moxie. Invoiced entries are locked." : "Changes stay on this Mac until you send the entry.")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Theme.muted)
             }
@@ -74,8 +80,7 @@ struct ManualEntryView: View {
                 if let editing {
                     Button(role: .destructive) {
                         if editing.moxieId != nil { confirmingDelete = true } else {
-                            history.remove(editing)
-                            close()
+                            confirmingRemoval = true
                         }
                     } label: {
                         Label("Delete", systemImage: "trash")
@@ -83,6 +88,7 @@ struct ManualEntryView: View {
                     .buttonStyle(.plain)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.danger)
+                    .disabled(isSaving || timer.inFlight.contains(editing.id))
                 } else {
                     Button("Cancel") { close() }
                         .buttonStyle(.plain)
@@ -124,6 +130,14 @@ struct ManualEntryView: View {
         }
         .onChange(of: start) { syncDuration() }
         .onChange(of: end) { syncDuration() }
+        .confirmationDialog("Delete this entry from this Mac?", isPresented: $confirmingRemoval, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                guard let editing, !timer.inFlight.contains(editing.id) else { return }
+                history.remove(editing)
+                close()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("It hasn’t been confirmed in Moxie. This can’t be undone.") }
         .confirmationDialog("Delete this entry in Moxie?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { Task { await deleteRemote() } }
             Button("Cancel", role: .cancel) {}
@@ -138,9 +152,7 @@ struct ManualEntryView: View {
         if let entry = history.entries.first(where: { $0.id == id }) { return entry }
         guard let moxieId = id.hasPrefix("moxie-") ? String(id.dropFirst("moxie-".count)) : nil,
               let remote = MoxieEntriesCache.shared.entry(moxieId: moxieId) else { return nil }
-        let start = remote.start ?? .now
-        let end = remote.end ?? start.addingTimeInterval(remote.duration)
-        return LoggedEntry(id: id, moxieId: remote.id, start: start, end: end, draft: remote.draft, moxieBillable: remote.billable, pending: nil)
+        return remote.logged
     }
 
     private func deleteRemote() async {
@@ -184,9 +196,11 @@ struct ManualEntryView: View {
         Task {
             defer { isSaving = false }
             do {
+                guard !draft.needsAssignmentReview else { throw UpdateError("Choose a valid client and task or ticket.") }
                 guard end > start, end <= .now else { throw LogError.invalidRange }
                 if let editing {
                     if editing.moxieId != nil {
+                        guard editingIsRemote else { throw LogError.changed }
                         try await MoxieEntryEditing.edit(editing, start: start, end: end, draft: draft, history: history)
                     } else {
                         guard editing.editable, !timer.inFlight.contains(editing.id), history.entries.contains(editing) else { throw LogError.changed }

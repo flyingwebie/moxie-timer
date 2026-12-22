@@ -85,10 +85,12 @@ struct ReportsView: View {
                                         .font(.caption).foregroundStyle(active ? .white.opacity(0.9) : Theme.muted)
                                 }
                                 Spacer()
-                                if due { Circle().fill(Theme.coral).frame(width: 8, height: 8) }
+                                if due, !active, ui.hasNew("client:" + plan.id, reports.signals(at: clock.now, client: plan.id)) {
+                                    Circle().fill(Theme.coral).frame(width: 8, height: 8).accessibilityLabel("New")
+                                }
                             }.padding(11).foregroundStyle(active ? .white : Theme.ink)
                                 .background(active ? Theme.navy : .clear, in: .rect(cornerRadius: 10)).contentShape(Rectangle())
-                        }.buttonStyle(.plain).help(plan.client.name)
+                        }.buttonStyle(.plain).help(due ? plan.client.name + ": maintenance is due. Open it to tick it off or skip it this month." : plan.client.name)
                     }
                 }
             }
@@ -192,8 +194,10 @@ private struct ClientReportView: View {
                 Button("Edit agreement", action: edit).buttonStyle(ChipButtonStyle()).disabled(reports.busy)
             }
             Text(schedule(now)).font(.callout).foregroundStyle(Theme.muted)
+            let due = reports.reminders(at: now, onlyDue: true).filter { $0.plan.id == agreement.id }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    ForEach(due) { dueNow($0) }
                     HStack {
                         Text("Client time report").font(.headline)
                         Spacer()
@@ -231,7 +235,7 @@ private struct ClientReportView: View {
             }
             if let cycle {
                 HStack {
-                    Button("Check time") { Task { await reports.refresh(plan, cycle) } }.buttonStyle(ChipButtonStyle())
+                    Button("Refresh hours") { Task { await reports.refresh(plan, cycle) } }.buttonStyle(ChipButtonStyle())
                     Button("Generate PDF") {
                         Task {
                             await reports.run(plan, cycle)
@@ -251,6 +255,44 @@ private struct ClientReportView: View {
                 }.disabled(reports.busy || !reports.isConnected || plan.problem != nil)
             }
         }
+        .task(id: Overview(plan: plan, cycle: cycle, connected: reports.isConnected)) { await loadOverview(cycle) }
+        .onChange(of: reports.signals(at: now, client: agreement.id), initial: true) { _, signals in
+            ui.markSeen("client:" + agreement.id, signals)
+        }
+    }
+
+    /// Says why this client was marked, and clears it.
+    private func dueNow(_ item: SLAReminder) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "checklist").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.coral)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Maintenance due by " + ReportCycle.format(item.cycle.end.addingTimeInterval(-1), "d MMM")).font(.callout.bold())
+                Text(item.project.name + ": " + item.remaining.map(\.rawValue).joined(separator: ", "))
+                    .font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button("Skip this month") { reports.skip(item) }.buttonStyle(ChipButtonStyle())
+            Button("Mark all done") { reports.finish(item) }.buttonStyle(PrimaryButtonStyle())
+        }
+        .padding(12).background(Theme.coral.opacity(0.1), in: .rect(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.coral.opacity(0.35)))
+    }
+
+    private struct Overview: Equatable {
+        let plan: ReportPlan
+        let cycle: ReportCycle?
+        let connected: Bool
+    }
+
+    /// Show the hours as soon as a period is picked. Only reads from Moxie.
+    private func loadOverview(_ cycle: ReportCycle?) async {
+        guard let cycle, plan.problem == nil else { return }
+        let plan = plan
+        try? await Task.sleep(for: .milliseconds(250))
+        while reports.busy && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(150)) }
+        guard !Task.isCancelled, reports.isConnected, reports.snapshot(plan, cycle) == nil else { return }
+        // Moving to another month must not cut this read off halfway and show up as an error.
+        await Task { await reports.refresh(plan, cycle) }.value
     }
 
     private func schedule(_ date: Date) -> String {
@@ -283,6 +325,12 @@ private struct ClientReportView: View {
                 Text(String(format: "%.2f h %@", abs(hours - logged / 3600), logged > hours * 3600 ? "over allowance" : "remaining"))
                     .font(.caption).foregroundStyle(Theme.muted)
             }
+            if reports.isSkipped(item) {
+                HStack {
+                    Text("Skipped this month, so no reminders.").foregroundStyle(Theme.muted)
+                    Button("Bring it back") { reports.skip(item, false) }.buttonStyle(.link)
+                }.font(.callout)
+            }
             ForEach(item.project.tasks, id: \.self) { work in
                 HStack {
                     Button { reports.toggle(work, in: item) } label: {
@@ -298,39 +346,21 @@ private struct ClientReportView: View {
     @ViewBuilder private func details(_ cycle: ReportCycle, now: Date) -> some View {
         let pending = reports.pending(plan, cycle)
         if cycle.end > now { Label("Interim report · this period is still open", systemImage: "clock") }
-        if pending > 0 { Text("\(pending) unsent local intervals are excluded. Review them in Today.").foregroundStyle(Theme.danger) }
+        if pending > 0 {
+            HStack {
+                Text("\(pending) \(pending == 1 ? "entry" : "entries") on this Mac \(pending == 1 ? "isn’t" : "aren’t") in Moxie yet, so not counted here.").foregroundStyle(Theme.danger)
+                Button("Review and send") { ui.openUnsent() }.buttonStyle(.link)
+            }
+        }
         if let problem = plan.problem {
             Text(problem).foregroundStyle(Theme.danger)
         } else if let snapshot = reports.snapshot(plan, cycle) {
-            let payload = snapshot.payload
-            HStack {
-                Text(String(format: "%.2f h", payload.seconds / 3600)).font(.title.bold())
-                Text("·  \(payload.timeEntries.count) closed entries")
-                Spacer()
-                if snapshot.running.count > 0 { Text("\(snapshot.running.count) running · excluded").foregroundStyle(Theme.danger) }
-            }
-            ForEach(payload.projects, id: \.id) { project in
-                HStack {
-                    Text(project.name)
-                    Spacer()
-                    let seconds = payload.seconds(for: project.id)
-                    if let allowance = project.allowance_hours, seconds > allowance * 3600 {
-                        Text(String(format: "%.2f h extra", seconds / 3600 - allowance)).foregroundStyle(Theme.danger)
-                    }
-                    Text(String(format: "%.2f h", seconds / 3600)).monospacedDigit().bold()
-                }
-            }
-            let unassigned = payload.timeEntries.filter { ($0.projectId ?? "").isEmpty }
-            if !unassigned.isEmpty {
-                HStack {
-                    Text("No project")
-                    Spacer()
-                    Text(String(format: "%.2f h", unassigned.reduce(0) { $0 + ($1.durationSeconds ?? 0) } / 3600)).monospacedDigit().bold()
-                }
-            }
-            if snapshot.undescribed > 0 { Text("\(snapshot.undescribed) entries have no description. Check before sharing.").foregroundStyle(Theme.danger) }
-        } else {
-            Text("Check time for the work selected above. The PDF includes all users’ closed entries, non-billable time and recorded notes.").foregroundStyle(Theme.muted)
+            ReportOverview(snapshot: snapshot, cycle: cycle, plan: plan)
+        } else if reports.isConnected {
+            HStack(spacing: 10) {
+                if reports.problem == nil { ProgressView().controlSize(.small) }
+                Text(reports.problem == nil ? "Adding up the hours in Moxie…" : "The hours didn’t load. Press Refresh hours to try again.").foregroundStyle(Theme.muted)
+            }.padding(.vertical, 12)
         }
         if !reports.isConnected { Button("Connect Moxie MCP to generate reports") { ui.settingsPage = "Moxie account"; ui.route = .settings }.buttonStyle(.link) }
     }

@@ -69,9 +69,11 @@ struct SettingsView: View {
     @State private var search = ""
     @State private var managing = false
     @State private var rateDraft = EntryDraft()
-    private let panels = ["General","Timers & billing","Focus & breaks","Reminders","Companions","Voice & phrases","Moxie account","Local data"]
-    private let icons = ["slider.horizontal.3","clock","scope","bell","pawprint","waveform","cloud","externaldrive"]
-    private let keywords = ["login window updates AI","rates currency projects mirror switch pause","duration idle timer away discard keep","work hours schedule distractions calls review check-in checkins focus","pets quest wardrobe personality classic " + PetPortrait.names.joined(separator: " "),"mute prompt audio speech models quiet","login key email sync","history backups restore"]
+    private let panels = ["General","Timers & billing","Focus & breaks","Reminders","Companions","Voice & phrases","Moxie account","Local data","Views"]
+    private let icons = ["slider.horizontal.3","clock","scope","bell","pawprint","waveform","cloud","externaldrive","rectangle.3.group"]
+    private let keywords = ["login window updates AI","rates currency projects mirror switch pause","duration idle timer away discard keep","work hours schedule distractions calls review check-in checkins focus","pets quest wardrobe personality classic " + PetPortrait.names.joined(separator: " "),"mute prompt audio speech models quiet","login key email sync","history backups restore","layout main screen timers columns task cards suggest next job"]
+    /// Views sits near the top of the list; the arrays above keep their order because pages are looked up by name.
+    private let order = [0, 8, 1, 2, 3, 4, 5, 6, 7]
 
     var body: some View {
         @Bindable var settings = settings
@@ -81,7 +83,7 @@ struct SettingsView: View {
                 TextField("Search", text: $search).textFieldStyle(.roundedBorder).padding(.bottom, 8)
                 ScrollView {
                     VStack(spacing: 8) {
-                        ForEach(panels.indices, id: \.self) { i in
+                        ForEach(order, id: \.self) { i in
                             if search.isEmpty || (panels[i] + keywords[i]).localizedCaseInsensitiveContains(search) {
                                 let selected = panels[i] == ui.settingsPage
                                 Button { ui.settingsPage = panels[i]; managing = false } label: {
@@ -123,6 +125,7 @@ struct SettingsView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         switch ui.settingsPage {
+                        case "Views": ViewSettings()
                         case "Timers & billing": billing
                         case "Focus & breaks": FocusSettingsSection()
                         case "Reminders":
@@ -143,6 +146,7 @@ struct SettingsView: View {
                             UpdatesSection()
                             AISettingsSection()
                             HStack {
+                                Button("Reset position") { ui.resetPanelPosition?() }
                                 Button("Hide widget") { ui.onVisibilityRequest?(false) }
                                 Button("Quit Moxie Timer") { NSApp.terminate(nil) }
                             }
@@ -216,6 +220,8 @@ struct MinutePicker: View {
 }
 
 struct PromptSettings: View {
+    @Environment(PetStore.self) private var pet
+    @Environment(WidgetUI.self) private var ui
     @Environment(AppSettings.self) private var settings
     @Environment(PetVoice.self) private var voice
     @State private var moment = Moment.missed
@@ -225,7 +231,7 @@ struct PromptSettings: View {
     @State private var original: String?
     @State private var line = ""
     @State private var adding = false
-    private var pool: [String] { settings.prompts.pool(moment) }
+    private var pool: [String] { pet.choices(moment) }
     private var sample: String {
         let active = pool.filter { !settings.prompts.retired.contains($0) }
         return active.isEmpty ? "" : active[index % active.count]
@@ -261,6 +267,10 @@ struct PromptSettings: View {
                         Stepper("\(prefs.gap) min apart", value: $settings.prompts.gap, in: 5...60)
                     }
                 }
+                if settings.petVoiceEngine != "off" {
+                    Divider()
+                    MusicControl { listen(sample) }
+                }
                 Divider()
                 HStack(alignment: .top, spacing: 24) {
                     VStack(alignment: .leading, spacing: 9) {
@@ -280,7 +290,9 @@ struct PromptSettings: View {
                                 MinutePicker(label: "Until", minutes: $settings.prompts.quietEnd)
                             }
                         }
-                        Toggle("Say names and personal lines", isOn: $settings.prompts.sayNames)
+                        Toggle("Include names in speech and AI lines", isOn: $settings.prompts.sayNames)
+                            .onChange(of: settings.prompts.sayNames) { _, _ in pet.clearLine(); voice.stop() }
+                        Button("Choose personality") { ui.openPets("Personality") }.buttonStyle(.link)
                     }.frame(width: 252, alignment: .leading)
                     Divider()
                     VStack(alignment: .leading, spacing: 15) {
@@ -292,14 +304,17 @@ struct PromptSettings: View {
                         selectors
                         HStack {
                             PetPortrait(size: 66)
-                            Text(render(sample) ?? "No enabled phrases.").font(.headline).fixedSize(horizontal: false, vertical: true)
+                            Text(PetSpeech.display(render(sample) ?? "No enabled phrases.")).font(.headline).fixedSize(horizontal: false, vertical: true)
                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Theme.lavender, in: .rect(cornerRadius: 14))
                         HStack {
                             Button("▶  Listen") { listen(sample) }.buttonStyle(PrimaryButtonStyle()).disabled(sample.isEmpty)
+                            Button("Stop") { voice.stop() }.buttonStyle(ChipButtonStyle())
                             Button("Next phrase") { index += 1 }.buttonStyle(ChipButtonStyle())
                             heart(sample)
                         }
                         Button("Voices · \(voice.engine.title)  ›") { models = true }.buttonStyle(.link)
+                        Text(voice.playbackStatus).font(.caption).foregroundStyle(Theme.muted)
+                        Button("Preview Mac voice") { voice.previewSystem(render(sample) ?? "Ready when you are.") }.buttonStyle(.link)
                         if let error = voice.lastError { Text(error).font(.caption).foregroundStyle(Theme.danger) }
                     }
                 }
@@ -310,7 +325,7 @@ struct PromptSettings: View {
     private var selectors: some View {
         return HStack {
             OptionMenu(title: moment.rawValue) {
-                ForEach(Moment.allCases, id: \.self) { event in Button(event.rawValue) { moment = event } }
+                ForEach(Moment.allCases.filter { $0 != .reaction }, id: \.self) { event in Button(event.rawValue) { moment = event } }
             }
             OptionMenu(title: settings.prompts.personality) {
                 ForEach(["Playful","Calm","Direct"], id: \.self) { style in Button(style) { settings.prompts.personality = style } }
@@ -320,7 +335,7 @@ struct PromptSettings: View {
 
     private func render(_ value: String) -> String? {
         guard !value.isEmpty else { return nil }
-        return PhraseFacts.sample.render(value, for: moment) ?? value
+        return settings.privatePetText(PhraseFacts.sample.render(value, for: moment) ?? value)
     }
 
     private func listen(_ value: String) { if let text = render(value) { voice.preview(text) } }

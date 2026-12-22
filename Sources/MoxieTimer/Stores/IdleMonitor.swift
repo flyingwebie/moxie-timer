@@ -25,7 +25,20 @@ final class IdleMonitor {
     @ObservationIgnored var onReturn: (() -> Void)?
     @ObservationIgnored private let timer: TimerStore
     @ObservationIgnored private let focus: FocusStore
-    @ObservationIgnored private var awaySince: Date?
+    @ObservationIgnored private let awayKey = "idleAwaySince"
+    @ObservationIgnored private let sleepKey = "idleSleepStart"
+    @ObservationIgnored private var awaySince: Date? {
+        didSet {
+            if let awaySince { UserDefaults.standard.set(awaySince.timeIntervalSince1970, forKey: awayKey) }
+            else { UserDefaults.standard.removeObject(forKey: awayKey) }
+        }
+    }
+    @ObservationIgnored private var sleepStart: Date? {
+        didSet {
+            if let sleepStart { UserDefaults.standard.set(sleepStart.timeIntervalSince1970, forKey: sleepKey) }
+            else { UserDefaults.standard.removeObject(forKey: sleepKey) }
+        }
+    }
     var isAway: Bool { awaySince != nil }
     @ObservationIgnored private var poller: Timer?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -34,6 +47,17 @@ final class IdleMonitor {
         self.timer = timer
         self.focus = focus
         thresholdMinutes = UserDefaults.standard.object(forKey: "idleThresholdMinutes") as? Int ?? 5
+
+        // Recover an away/sleep interval if the app relaunched while the Mac was idle or asleep.
+        let savedAway = UserDefaults.standard.double(forKey: awayKey)
+        if savedAway > 0 { awaySince = Date(timeIntervalSince1970: savedAway) }
+        let savedSleep = UserDefaults.standard.double(forKey: sleepKey)
+        if savedSleep > 0 { sleepStart = Date(timeIntervalSince1970: savedSleep) }
+        if sleepStart != nil {
+            didWake(at: .now)
+        } else if awaySince != nil {
+            cameBack(at: .now)
+        }
 
         let poller = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -46,15 +70,28 @@ final class IdleMonitor {
 
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.thresholdMinutes > 0, self.pending == nil, !self.isInCall(),
-                      !self.timer.running.isEmpty, !self.isAway else { return }
-                self.awaySince = .now
-            }
+            MainActor.assumeIsolated { self?.willSleep(at: .now) }
         })
         observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.cameBack(at: .now) }
+            MainActor.assumeIsolated { self?.didWake(at: .now) }
         })
+    }
+
+    func willSleep(at now: Date) {
+        guard thresholdMinutes > 0, !timer.running.isEmpty else { return }
+        if sleepStart == nil { sleepStart = awaySince ?? now }
+        if awaySince == nil && pending == nil { awaySince = now }
+    }
+
+    func didWake(at now: Date) {
+        let recordedSleep = sleepStart
+        sleepStart = nil
+        if let start = recordedSleep ?? awaySince {
+            awaySince = nil
+            guard thresholdMinutes > 0,
+                  now.timeIntervalSince(start) >= TimeInterval(thresholdMinutes * 60) else { return }
+            recordAway(start: start, end: now)
+        }
     }
 
     /// Seconds since the last keyboard/mouse/trackpad event anywhere in the session. No permission needed.
@@ -90,12 +127,19 @@ final class IdleMonitor {
         awaySince = nil
         guard thresholdMinutes > 0, pending == nil, !isInCall(),
               end.timeIntervalSince(start) >= TimeInterval(thresholdMinutes * 60) else { return }
-        let interval = DateInterval(start: start, end: end)
+        recordAway(start: start, end: end)
+    }
+
+    private func recordAway(start: Date, end: Date) {
+        let mergedStart = pending.map { min($0.start, start) } ?? start
+        let mergedEnd = pending.map { max($0.end, end) } ?? end
+        let interval = DateInterval(start: mergedStart, end: mergedEnd)
         let affected = timer.clocks.filter { clock in
-            clock.session.intervals(at: end).contains { ($0.intersection(with: interval)?.duration ?? 0) > 0 }
+            clock.session.intervals(at: mergedEnd).contains { ($0.intersection(with: interval)?.duration ?? 0) > 0 }
         }
-        guard !affected.isEmpty else { return }
-        pending = Away(affected: Set(affected.map(\.id)), start: start, end: end)
+        let ids = (pending?.affected ?? []).union(affected.map(\.id))
+        guard !ids.isEmpty else { return }
+        pending = Away(affected: ids, start: mergedStart, end: mergedEnd)
         onReturn?()
     }
 

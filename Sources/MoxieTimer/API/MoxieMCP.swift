@@ -22,6 +22,13 @@ struct MoxieTimeEntry: Decodable, Equatable {
     var start: Date? { timerStart.flatMap(MoxieMCP.parseDate) }
     var isPaused: Bool { pausedAt != nil }
 
+    /// Elapsed duration at `now`, accounting for paused state and accumulated paused seconds.
+    func elapsed(at now: Date) -> TimeInterval {
+        guard let start else { return max(0, durationSeconds ?? 0) }
+        let edge = pausedAt.flatMap(MoxieMCP.parseDate) ?? now
+        return max(0, edge.timeIntervalSince(start) - (pausedSeconds ?? 0))
+    }
+
     /// The same links as an entry draft (only those that come with a name).
     var draft: EntryDraft {
         func ref(_ id: String?, _ name: String?) -> Ref? {
@@ -30,6 +37,49 @@ struct MoxieTimeEntry: Decodable, Equatable {
         }
         return EntryDraft(client: ref(clientId, clientName), project: ref(projectId, projectName), task: ref(taskId, taskName),
                           ticket: ref(ticketId, ticketName), notes: notes ?? "", billable: billable ?? true)
+    }
+
+    /// Resolves missing link names using cached `Catalog` entries so adopting a terse MCP response keeps links.
+    @MainActor
+    func resolvedDraft(using catalog: Catalog?) -> EntryDraft {
+        func resolve(_ id: String?, _ name: String?, fallback: () -> String?) -> Ref? {
+            guard let id, !id.isEmpty else { return nil }
+            if let name, !name.isEmpty { return Ref(id: id, name: name) }
+            let resolved = fallback() ?? ""
+            return Ref(id: id, name: resolved.isEmpty ? Ref.unresolvedName : resolved)
+        }
+        let clientRef = resolve(clientId, clientName) {
+            catalog?.clients.first(where: { $0.id == clientId })?.name
+        }
+        let projectRef = resolve(projectId, projectName) {
+            if let cid = clientRef?.id ?? clientId,
+               let match = catalog?.projectsByClient[cid]?.first(where: { $0.id == projectId })?.name {
+                return match
+            }
+            return catalog?.projectsByClient.values.lazy.flatMap { $0 }.first(where: { $0.id == projectId })?.name
+        }
+        let taskRef = resolve(taskId, taskName) {
+            if let pid = projectRef?.id ?? projectId,
+               let match = catalog?.tasksByProject[pid]?.first(where: { $0.id == taskId })?.name {
+                return match
+            }
+            return catalog?.tasksByProject.values.lazy.flatMap { $0 }.first(where: { $0.id == taskId })?.name
+        }
+        let ticketRef = resolve(ticketId, ticketName) {
+            if let cid = clientRef?.id ?? clientId,
+               let match = catalog?.ticketsByClient[cid]?.first(where: { $0.id == ticketId })?.title {
+                return match
+            }
+            return catalog?.ticketsByClient.values.lazy.flatMap { $0 }.first(where: { $0.id == ticketId })?.title
+        }
+        return EntryDraft(
+            client: clientRef,
+            project: projectRef,
+            task: taskRef,
+            ticket: ticketRef,
+            notes: notes ?? "",
+            billable: billable ?? true
+        )
     }
 }
 
@@ -57,7 +107,14 @@ final class MoxieMCP {
     private var negotiatedVersion = "2025-06-18"
     private var nextId = 1
 
-    init(auth: MCPAuth) { self.auth = auth }
+    // Let transport tests inspect the real JSON-RPC requests without accessing the Keychain.
+    typealias Transport = (Data) async throws -> (Data, HTTPURLResponse)
+    private let transport: Transport?
+
+    init(auth: MCPAuth, transport: Transport? = nil) {
+        self.auth = auth
+        self.transport = transport
+    }
 
     /// A session keeps the permissions it was opened with, so start a new one after signing in again.
     func resetSession() { sessionId = nil }
@@ -67,8 +124,21 @@ final class MoxieMCP {
     /// The running (or paused) timer in Moxie, if any.
     func timerGet() async throws -> MoxieTimeEntry? {
         let result = try await callTool("timer_get")
-        if (result["running"] as? Bool) == false { return nil }
-        return Self.findEntry(in: result)
+        return try Self.readTimer(result)
+    }
+
+    static func readTimer(_ result: [String: Any]) throws -> MoxieTimeEntry? {
+        // A paused timer can also report running=false.
+        if let entry = findEntry(in: result) {
+            guard entry.start != nil, entry.timerEnd == nil,
+                  entry.pausedAt == nil || entry.pausedAt.flatMap(parseDate) != nil,
+                  entry.isPaused || result["running"] as? Bool != false else { throw MCPError.unreadable }
+            return entry
+        }
+        guard result["running"] as? Bool == false,
+              ["timer", "timeEntry", "timerStart", "pausedAt"].allSatisfy({ result[$0] == nil || result[$0] is NSNull })
+        else { throw MCPError.unreadable }
+        return nil
     }
 
     /// Starts Moxie's timer. If one is already running, Moxie returns it unchanged.
@@ -89,7 +159,11 @@ final class MoxieMCP {
 
     func timerPause() async throws { _ = try await callTool("timer_pause") }
     func timerResume() async throws { _ = try await callTool("timer_resume") }
-    func timerDiscard() async throws { _ = try await callTool("timer_discard") }
+    /// Moxie requires explicit confirmation to end a live timer without posting time.
+    /// The caller checks ownership and either persists the work or confirms deletion first.
+    func timerDiscard() async throws {
+        _ = try await callTool("timer_discard", ["confirmDiscard": true])
+    }
 
     /// Stops Moxie's timer; it saves it as an entry and returns that entry.
     func timerStop() async throws -> MoxieTimeEntry? {
@@ -133,9 +207,12 @@ final class MoxieMCP {
         if let intent { params["_meta"] = ["_intent": intent] }
         do {
             result = try await rpc("tools/call", params)
-        } catch MCPError.http(404, _) {
-            // The server forgot our session: start a new one and retry once.
+        } catch let error as MCPError {
+            guard case .http(404, _) = error else { throw error }
             sessionId = nil
+            // These tools act on whichever clock is current. Check identity again
+            // via the caller's recovery flow instead of replaying on a new session.
+            guard !Self.changesCurrentTimer(name) else { throw error }
             try await initialize()
             result = try await rpc("tools/call", params)
         }
@@ -180,7 +257,13 @@ final class MoxieMCP {
         _ = try await post(["jsonrpc": "2.0", "method": method])
     }
 
+    private static func changesCurrentTimer(_ name: String) -> Bool {
+        ["timer_discard", "timer_stop", "timer_pause", "timer_resume"].contains(name)
+    }
+
     private func post(_ body: [String: Any], retried: Bool = false) async throws -> (Data, HTTPURLResponse) {
+        let payload = try JSONSerialization.data(withJSONObject: body)
+        if let transport { return try await transport(payload) }
         var request = URLRequest(url: MCPAuth.resource, timeoutInterval: 30)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -188,11 +271,18 @@ final class MoxieMCP {
         request.setValue("Bearer \(try await auth.accessToken(forceRefresh: retried))", forHTTPHeaderField: "Authorization")
         if let sessionId { request.setValue(sessionId, forHTTPHeaderField: "Mcp-Session-Id") }
         if (body["method"] as? String) != "initialize" { request.setValue(negotiatedVersion, forHTTPHeaderField: "MCP-Protocol-Version") }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = payload
 
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw MCPError.unreadable }
-        if http.statusCode == 401, !retried { return try await post(body, retried: true) }
+        if http.statusCode == 401, !retried {
+            if let params = body["params"] as? [String: Any], let name = params["name"] as? String,
+               Self.changesCurrentTimer(name) {
+                _ = try await auth.accessToken(forceRefresh: true)
+                throw MCPError.http(401, "Session renewed. Check the linked timer before retrying.")
+            }
+            return try await post(body, retried: true)
+        }
         guard (200..<300).contains(http.statusCode) else {
             throw MCPError.http(http.statusCode, String(decoding: data, as: UTF8.self))
         }

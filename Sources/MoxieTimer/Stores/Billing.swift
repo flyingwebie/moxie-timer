@@ -34,13 +34,37 @@ struct AllocationSource: Codable, Hashable {
 
 extension LoggedEntry {
     var interval: DateInterval { DateInterval(start: start, end: max(start, end)) }
-    var editable: Bool { isPending && needsVerification != true }
+    /// Held time stays yours to change until it is sent. Only a stop Moxie hasn't confirmed is locked (see Compare timers).
+    var editable: Bool { isPending && !stopUnconfirmed }
+    /// "13h 34m paused", so a long entry with fewer hours makes sense. Nil under a minute.
+    var pauseNote: String? { (paused ?? 0) >= 60 ? DurationFormat.short(paused ?? 0) + " paused" : nil }
+    var stopUnconfirmed: Bool { isPending && mirrorStop != nil }
+    /// An earlier send never got a clear answer, so Moxie may hold a copy. Sending needs a check or an explicit OK.
+    var maybeSent: Bool { isPending && needsVerification == true && mirrorStop == nil }
     func piece(from start: Date, to end: Date) -> LoggedEntry {
         var part = self
         part.start = start
         part.end = end
         part.id = UUID().uuidString
         return part
+    }
+
+    /// The part inside `window`, with its share of the pauses. Nil when there is none.
+    func clipped(to window: DateInterval) -> LoggedEntry? {
+        guard let span = interval.intersection(with: window), span.duration > 0 else { return nil }
+        var part = self
+        part.start = span.start
+        part.end = span.end
+        part.paused = paused.map { $0 * span.duration / interval.duration }
+        return part
+    }
+
+    /// Take the ID, billable setting and pauses from Moxie's saved copy of this entry.
+    mutating func link(to saved: MoxieRemoteEntry) {
+        moxieId = saved.id
+        moxieBillable = saved.billable
+        paused = saved.paused
+        pending = nil
     }
 }
 
@@ -68,9 +92,67 @@ enum Billing {
     }
 
     static func tracked(_ entries: [LoggedEntry], in window: DateInterval? = nil) -> TimeInterval {
-        let spans = entries.map(\.interval)
-        return union(window.map { w in spans.compactMap { $0.intersection(with: w) } } ?? spans)
-            .reduce(0) { $0 + $1.duration }
+        worked(entries, in: window).reduce(0) { $0 + $1.seconds }
+    }
+
+    /// `seconds` of work somewhere inside `span`.
+    struct Worked {
+        let span: DateInterval
+        let seconds: TimeInterval
+    }
+
+    /// What counts toward totals: shared time once, pauses not at all. Moxie says how long an entry was
+    /// paused but not when, so inside a paused entry:
+    /// - held time for the same client is taken to be the same work, as in the check before sending;
+    /// - any other time fills the pauses first, because pausing one job to do another is the usual reason;
+    /// - what remains is spread evenly over the free part. Each day is worked out alone, so days add up to weeks.
+    static func worked(_ entries: [LoggedEntry], in window: DateInterval? = nil) -> [Worked] {
+        let rows = window.map { window in entries.compactMap { $0.clipped(to: window) } } ?? entries
+        let solid = rows.filter { !$0.hasPauses }
+        let filled = union(solid.map(\.interval))
+        var result = filled.map { Worked(span: $0, seconds: $0.duration) }
+        var days: [Date: [LoggedEntry]] = [:]
+        for row in rows where row.hasPauses {
+            var cursor = row.start
+            while cursor < row.end, let day = Calendar.current.dateInterval(of: .day, for: cursor) {
+                if let part = row.clipped(to: day) { days[day.start, default: []].append(part) }
+                cursor = day.end
+            }
+        }
+        for parts in days.values {
+            let edges = Set(parts.flatMap { [$0.start, $0.end] }).sorted()
+            var free = zip(edges, edges.dropFirst()).map { DateInterval(start: $0, end: $1) }
+            for cut in filled where cut.end > edges[0] && cut.start < edges[edges.count - 1] {
+                free = free.flatMap { subtract(cut, from: $0) }
+            }
+            var used = [TimeInterval](repeating: 0, count: free.count)
+            // The shortest entry has the least room, so it goes first.
+            for part in parts.sorted(by: { ($0.interval.duration, $0.id) < ($1.interval.duration, $1.id) }) {
+                let copies = solid.filter { $0.isPending && $0.draft.client != nil && $0.draft.client?.id == part.draft.client?.id }
+                let same = union(copies.compactMap { $0.interval.intersection(with: part.interval) }).reduce(0) { $0 + $1.duration }
+                let cells = free.indices.filter { free[$0].start < part.end && part.start < free[$0].end }
+                let room = cells.reduce(0) { $0 + free[$1].duration - used[$1] }
+                guard room > 0 else { continue }
+                let share = min(1, max(0, part.duration - same) / room)
+                for cell in cells { used[cell] += (free[cell].duration - used[cell]) * share }
+            }
+            result += free.indices.filter { used[$0] > 0 }.map { Worked(span: free[$0], seconds: used[$0]) }
+        }
+        return result
+    }
+
+    /// Work per calendar day or hour, keyed by its start.
+    static func worked(_ entries: [LoggedEntry], by unit: Calendar.Component) -> [Date: TimeInterval] {
+        var totals: [Date: TimeInterval] = [:]
+        for item in worked(entries) {
+            var cursor = item.span.start
+            while cursor < item.span.end, let slot = Calendar.current.dateInterval(of: unit, for: cursor) {
+                let end = min(slot.end, item.span.end)
+                totals[slot.start, default: 0] += item.seconds * end.timeIntervalSince(cursor) / item.span.duration
+                cursor = end
+            }
+        }
+        return totals
     }
 
     struct Conflict: Identifiable {
@@ -143,5 +225,57 @@ extension Billing {
             } else { result[entry.id] = entry }
         }
         return Array(result.values)
+    }
+}
+
+/// Single source of truth for reconciling local history, Moxie-only remote entries, and open timers
+/// across any date window so Timers, Today, History, WeekChart and Insights always agree.
+@MainActor
+enum ReconciledTime {
+    struct Entry: Identifiable {
+        let entry: LoggedEntry
+        let fromMoxie: Bool
+        let isOpen: Bool
+        var id: String { entry.id }
+    }
+
+    static func entries(
+        in interval: DateInterval,
+        history: HistoryStore,
+        timer: TimerStore? = nil,
+        now: Date = .now,
+        includeOpen: Bool = true,
+        includeRemote: Bool = true,
+        liveActive: Bool? = nil
+    ) -> [Entry] {
+        let isLive = liveActive ?? (timer?.live?.isActive ?? AppModel.shared.live.isActive)
+        let local = history.entries(in: interval)
+        var rows = local.map { Entry(entry: $0, fromMoxie: false, isOpen: false) }
+        if includeRemote && isLive {
+            let known = Set(history.entries.compactMap(\.moxieId))
+            let remote = MoxieEntriesCache.shared.reconciled(in: interval, knownMoxieIds: known)
+            rows += remote.map { Entry(entry: $0, fromMoxie: true, isOpen: false) }
+        }
+        if includeOpen, let timer {
+            let open = timer.openEntries(at: now).filter { $0.start < interval.end && $0.end > interval.start }
+            rows += open.map { Entry(entry: $0, fromMoxie: false, isOpen: true) }
+        }
+        return rows.sorted { $0.entry.start > $1.entry.start }
+    }
+
+    static func tracked(
+        in interval: DateInterval,
+        history: HistoryStore,
+        timer: TimerStore? = nil,
+        now: Date = .now,
+        includeOpen: Bool = true,
+        includeRemote: Bool = true,
+        liveActive: Bool? = nil
+    ) -> TimeInterval {
+        let items = entries(
+            in: interval, history: history, timer: timer, now: now,
+            includeOpen: includeOpen, includeRemote: includeRemote, liveActive: liveActive
+        ).map(\.entry)
+        return Billing.tracked(items, in: interval)
     }
 }

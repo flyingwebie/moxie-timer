@@ -4,10 +4,14 @@ enum Moment: String, Codable, CaseIterable {
     case missed = "Missed timer", change = "Task switch", check = "Check-in"
     case back = "Back on task", focus = "Focus finished", review = "Time review", win = "Quest complete"
 
+    case next = "Next job"
+    case reaction = "Greetings and reactions"
+
     var isQuestion: Bool { self == .check || self == .missed || self == .change }
 
     var templates: [String] {
         switch self {
+        case .reaction: return []
         case .missed: return [
             "Found {minutes} loose minutes. Want me to keep them?",
             "You started before the clock did. Count the last {minutes} minutes?",
@@ -60,6 +64,12 @@ enum Moment: String, Codable, CaseIterable {
             "I’ve kept your entries here. Want to review them?",
             "One last overlap to sort out."
         ]
+        case .next: return [
+            "Nothing on the clock. How about this one?",
+            "Hands free? I found you a job.",
+            "Shall we start with this?",
+            "Next up, if you fancy it:"
+        ]
         case .win: return [
             "You caught {minutes} minutes that nearly slipped off your timesheet.",
             "Every entry has a home. Nicely done.",
@@ -71,24 +81,28 @@ enum Moment: String, Codable, CaseIterable {
 
     var calm: String {
         switch self {
+        case .reaction: return "Here when you need me."
         case .missed: return "Would you like to count this time?"
         case .change: return "We can save your place here."
         case .check: return "Is this still the right task?"
         case .back: return "Take your time. You’re back."
         case .focus: return "A good moment to stretch."
         case .review: return "Your entries are ready when you are."
+        case .next: return "When you’re ready, this could be next."
         case .win: return "That’s today’s goal taken care of."
         }
     }
 
     var direct: String {
         switch self {
+        case .reaction: return "Ready."
         case .missed: return "Start from {time}?"
         case .change: return "Pause this and switch?"
         case .check: return "Continue or switch?"
         case .back: return "Back on task."
         case .focus: return "Block complete. Take a break?"
         case .review: return "Review today’s entries?"
+        case .next: return "No timer running. Start this?"
         case .win: return "Goal complete. Twenty XP."
         }
     }
@@ -201,17 +215,18 @@ struct PromptPreferences: Codable, Equatable {
         return (custom[event.rawValue] ?? []) + base
     }
 
-    mutating func next(_ event: Moment, facts: PhraseFacts) -> String? {
-        let key = event.rawValue + personality
-        let available = pool(event).filter { !retired.contains($0) && facts.render($0, for: event) != nil }
+    mutating func next(_ event: Moment, facts: PhraseFacts, choices: [String]? = nil, persona: String = "") -> String? {
+        guard let template = nextTemplate(event, facts: facts, choices: choices, persona: persona) else { return nil }
+        return facts.render(template, for: event)
+    }
+
+    mutating func nextTemplate(_ event: Moment, facts: PhraseFacts, choices: [String]?, persona: String) -> String? {
+        let key = event.rawValue + personality + persona
+        let available = (choices ?? pool(event)).filter { !retired.contains($0) && facts.render($0, for: event) != nil }
         var eligible = available.filter { !(used[key] ?? []).contains($0) }
         if eligible.isEmpty { used[key] = []; eligible = available }
         guard let choice = eligible.first(where: { favorites.contains($0) }) ?? eligible.first else { return nil }
         used[key,default: []].insert(choice)
-        return facts.render(choice, for: event)
+        return choice
     }
-}
-
-enum DailyQuest: String, CaseIterable {
-    case invoice = "Get ready to invoice", focus = "Complete a focus block", rest = "Take a planned break"
 }

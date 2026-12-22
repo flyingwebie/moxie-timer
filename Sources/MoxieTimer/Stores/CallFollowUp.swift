@@ -39,41 +39,51 @@ final class CallFollowUp {
     }
 
     /// Call whenever `CallDetector.inCall` changes.
-    func callStateChanged(inCall: Bool) {
+    func callStateChanged(inCall: Bool, now: Date = .now) {
         if inCall {
-            callStart = .now
+            callStart = now
             clockID = timer.selectedID
             draftAtCallStart = timer.session != nil ? timer.draft : nil
             pausedAtCallStart = timer.session?.isRunning == false
         } else {
-            handleCallEnded()
+            handleCallEnded(now: now)
         }
     }
 
-    private func handleCallEnded() {
+    private func handleCallEnded(now: Date) {
         defer { callStart = nil }
         guard let start = callStart else { return }
-        let end = Date.now
-        guard end.timeIntervalSince(start) >= Self.minCallLength else { return }
+        let end = now
+        let callDuration = end.timeIntervalSince(start)
+        guard callDuration >= Self.minCallLength else { return }
 
         let stillPaused = timer.clock(clockID)?.session.isRunning == false
         let sameTask = sameWork(timer.clock(clockID)?.draft ?? timer.draft, draftAtCallStart)
         let canResume = draftAtCallStart != nil && stillPaused && sameTask
 
-        // Approximation: if it was running when the call started and is still running (not paused) now,
-        // treat the call as already tracked under that task — nothing more to offer.
-        let trackedThroughout = draftAtCallStart != nil && !pausedAtCallStart && !stillPaused
+        // If any timer tracked at least half of the call window (either the original running timer or a
+        // timer started specifically for the call), treat the call's time as already covered.
+        let callWindow = DateInterval(start: start, end: end)
+        let trackedSeconds = Billing.tracked(timer.openEntries(at: end), in: callWindow)
+        let trackedThroughout = (draftAtCallStart != nil && !pausedAtCallStart && !stillPaused)
+            || trackedSeconds >= callDuration * 0.5
         let canLogCall = !trackedThroughout
 
         guard canResume || canLogCall else { return }
-        offer = Offer(clockID: clockID, taskName: draftAtCallStart?.task?.name ?? draftAtCallStart?.ticket?.name,
+        let resumeName: String? = {
+            guard let draft = draftAtCallStart else { return nil }
+            return draft.isUntitled ? "your timer" : draft.title
+        }()
+        offer = Offer(clockID: clockID, taskName: resumeName,
                        callStart: start, callEnd: end, canResume: canResume, canLogCall: canLogCall)
         scheduleAutoDismiss()
     }
 
     private func sameWork(_ a: EntryDraft, _ b: EntryDraft?) -> Bool {
         guard let b else { return false }
-        return a.client?.id == b.client?.id && a.project?.id == b.project?.id && a.task?.id == b.task?.id && a.ticket?.id == b.ticket?.id
+        return a.client?.id == b.client?.id && a.project?.id == b.project?.id
+            && a.task?.id == b.task?.id && a.ticket?.id == b.ticket?.id
+            && a.notes.trimmingCharacters(in: .whitespacesAndNewlines) == b.notes.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Resumes the task that was paused for the call.

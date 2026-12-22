@@ -33,6 +33,8 @@ struct FocusTab: View {
                 switchView
             } else if let block = focus.block, block.isWorking, let target = focus.target {
                 activeView(block: block, target: target)
+            } else if let block = focus.block {
+                deferredBreakView(block: block)
             } else if let session = timer.session {
                 trackingView(session: session)
             } else if let target = focus.target {
@@ -92,7 +94,7 @@ struct FocusTab: View {
                         .buttonStyle(.plain)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Theme.navy)
-                        .help("Switch to another task — the running time is saved first")
+                        .help("Switch to another task or start a parallel timer")
                 }
                 Text(name)
                     .font(.system(size: 20, weight: .bold))
@@ -168,7 +170,7 @@ struct FocusTab: View {
             .help("Save the time and keep this as Up next")
 
             HStack(spacing: 8) {
-                Button { ui.route = .details } label: {
+                Button { ui.editDetails(timer: timer, focusTitle: false) } label: {
                     Label("Edit in Timer", systemImage: "slider.horizontal.3").lineLimit(1).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(ChipButtonStyle())
@@ -524,6 +526,36 @@ struct FocusTab: View {
         return parts.joined(separator: " ")
     }
 
+    // MARK: Deferred break (e.g. break due while in a call)
+
+    private func deferredBreakView(block: FocusBlock) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            CapsLabel(block.phase == .onBreak ? "On break" : (block.phase == .breakOver ? "Break over" : "Break waiting"))
+            Text(block.phase == .onBreak
+                 ? "Break in progress (\(Int(block.remaining(at: clock.now).rounded(.up)) / 60)m left)"
+                 : (block.phase == .breakOver ? "Ready for the next focus block?" : "Your focus block finished — break is waiting until your call ends."))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                if block.phase == .breakDue {
+                    Button("Start \(Int(block.breakLength / 60))m break") { focus.startBreak() }
+                        .buttonStyle(PrimaryButtonStyle())
+                    Button("Skip break") { focus.skipBreak() }.buttonStyle(ChipButtonStyle())
+                } else if block.phase == .onBreak {
+                    Button("End break early") { focus.endBreakEarly() }.buttonStyle(ChipButtonStyle())
+                } else {
+                    Button("Back to work · \(focus.suggestedMinutes)m") { focus.backToWork() }
+                        .buttonStyle(PrimaryButtonStyle())
+                    Button("Done for now") { focus.doneForNow() }.buttonStyle(ChipButtonStyle())
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.cream, in: .rect(cornerRadius: 14))
+    }
+
     // MARK: Active
 
     private func activeView(block: FocusBlock, target: FocusTarget) -> some View {
@@ -749,7 +781,7 @@ struct DueBadge: View {
         Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: .now), to: date).day ?? 0
     }
 
-    private var label: String {
+    var label: String {
         switch days {
         case ..<0: return "\(-days)d overdue"
         case 0: return "Today"
@@ -759,7 +791,7 @@ struct DueBadge: View {
         }
     }
 
-    private var color: Color {
+    var color: Color {
         switch days {
         case ..<0: return Theme.danger
         case 0: return Theme.onBreak

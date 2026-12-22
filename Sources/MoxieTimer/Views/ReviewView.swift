@@ -1,5 +1,6 @@
 import SwiftUI
 
+/// Everything Review needs for one day, or for all time still held on this Mac.
 struct ReviewDay {
     let day: DateInterval
     let entries: [LoggedEntry]
@@ -7,26 +8,70 @@ struct ReviewDay {
     let conflicts: [Billing.Conflict]
     let gaps: [DateInterval]
     let originals: [LoggedEntry]
+    let mcpConnected: Bool
+    /// What Moxie reports for this period, used to point out time it may already have.
+    let remote: [MoxieRemoteEntry]
+    private let disputed: Set<String>
 
     var held: [LoggedEntry] { entries.filter(\.isPending) }
-    let mcpConnected: Bool
-    var ready: [LoggedEntry] {
-        held.filter { $0.editable && $0.hasCategory && ($0.draft.standaloneID == nil || mcpConnected) }
-    }
+    /// Held time that can go to Moxie as it is. One entry with a problem never blocks the others.
+    var ready: [LoggedEntry] { held.filter { blocker($0) == nil && !$0.maybeSent } }
     var canReview: Bool {
-        conflicts.isEmpty && held.allSatisfy { $0.editable && (!$0.isBillable || $0.hasCategory) }
+        conflicts.isEmpty && held.allSatisfy { $0.editable && !$0.needsDurationReview && !$0.draft.needsAssignmentReview && (!$0.isBillable || $0.hasCategory) }
     }
 
-    @MainActor init(date: Date, history: HistoryStore, timer: TimerStore, settings: AppSettings, now: Date) {
-        let window = Calendar.current.dateInterval(of: .day, for: date)!
+    enum Blocker: Equatable {
+        case unconfirmedStop, duration, links, overlap, client, connection
+
+        var label: String {
+            switch self {
+            case .unconfirmedStop: "Compare timers"
+            case .duration: "Check time"
+            case .links: "Check links"
+            case .overlap: "Overlap"
+            case .client: "Add client"
+            case .connection: "Connect Moxie"
+            }
+        }
+        var advice: String {
+            switch self {
+            case .unconfirmedStop: "Moxie hasn’t confirmed this timer stopped. Compare timers first."
+            case .duration: "This entry is under a second. Edit the time first."
+            case .links: "The client and task don’t match. Edit the entry first."
+            case .overlap: "This overlaps other billable time. Fix the overlap first."
+            case .client: "Moxie needs a client. Edit the entry first."
+            case .connection: "Connect Moxie MCP to send standalone time."
+            }
+        }
+    }
+
+    func blocker(_ item: LoggedEntry) -> Blocker? {
+        if item.stopUnconfirmed { return .unconfirmedStop }
+        if item.needsDurationReview { return .duration }
+        if item.draft.needsAssignmentReview { return .links }
+        if disputed.contains(item.id) { return .overlap }
+        if !item.hasCategory { return .client }
+        if item.draft.standaloneID != nil && !mcpConnected { return .connection }
+        return nil
+    }
+
+    @MainActor static func unsentWindow(_ history: HistoryStore, now: Date) -> DateInterval {
+        let today = Calendar.current.dateInterval(of: .day, for: now)!
+        let first = history.pending.first.map { Calendar.current.startOfDay(for: $0.start) } ?? today.start
+        return DateInterval(start: min(first, today.start), end: today.end)
+    }
+
+    @MainActor init(date: Date, unsent: Bool = false, history: HistoryStore, timer: TimerStore, settings: AppSettings, now: Date) {
+        let window = unsent ? Self.unsentWindow(history, now: now) : Calendar.current.dateInterval(of: .day, for: date)!
+        let active = timer.openEntries(at: now)
+        let live = timer.live?.isActive == true
         mcpConnected = timer.live?.isConnected == true
         day = window
         let sentIDs = Set(history.entries.compactMap(\.moxieId))
-        let remote = timer.live?.isActive == true ? MoxieEntriesCache.shared.reconciled(in: window, knownMoxieIds: sentIDs) : []
-        let all = history.entries + remote
+        remote = live ? MoxieEntriesCache.shared.entries(for: window) : []
+        let all = history.entries + (live ? MoxieEntriesCache.shared.reconciled(in: window, knownMoxieIds: sentIDs) : [])
         let local = all.filter { $0.start < window.end && $0.end > window.start }
         entries = local.sorted { $0.start < $1.start }
-        let active = timer.openEntries(at: now)
         open = active.filter { $0.start < window.end && $0.end > window.start }
         let visible = local + open
         let first = visible.map(\.start).min() ?? window.start
@@ -34,13 +79,14 @@ struct ReviewDay {
         let nearby = (all + active).filter { $0.end > first && $0.start < last }
         let ids = Set(visible.map(\.id))
         conflicts = Billing.conflicts(nearby).filter { conflict in conflict.entries.contains { ids.contains($0.id) } }
-        gaps = Self.gaps(local + active, on: date, settings: settings)
+        disputed = Set(conflicts.flatMap { $0.entries.map(\.id) })
+        gaps = unsent ? [] : Self.gaps(local + active, on: date, settings: settings, now: now)
         originals = Billing.originals(local + open)
     }
 
-    @MainActor static func gaps(_ entries: [LoggedEntry], on day: Date, settings: AppSettings) -> [DateInterval] {
-        guard let work = settings.workWindow(on: day), work.start < Date.now else { return [] }
-        let end = min(Date.now, work.end)
+    @MainActor static func gaps(_ entries: [LoggedEntry], on day: Date, settings: AppSettings, now: Date = .now) -> [DateInterval] {
+        guard let work = settings.workWindow(on: day), work.start < now else { return [] }
+        let end = min(now, work.end)
         let dismissed = UserDefaults.standard.dictionary(forKey: "ignoredGaps") as? [String: Double] ?? [:]
         let kept = entries.map(\.interval) + dismissed.compactMap { key, end -> DateInterval? in
             guard let start = Double(key), end > start else { return nil }
@@ -58,7 +104,9 @@ struct ReviewDay {
     }
 
     static func skip(_ gap: DateInterval) {
-        var ignored = UserDefaults.standard.dictionary(forKey: "ignoredGaps") as? [String: Double] ?? [:]
+        let cutoff = Date.now.addingTimeInterval(-14 * 86_400).timeIntervalSince1970
+        var ignored = (UserDefaults.standard.dictionary(forKey: "ignoredGaps") as? [String: Double] ?? [:])
+            .filter { $0.value >= cutoff }
         ignored[String(gap.start.timeIntervalSince1970)] = gap.end.timeIntervalSince1970
         UserDefaults.standard.set(ignored, forKey: "ignoredGaps")
     }
@@ -69,6 +117,15 @@ private func exact(_ span: DateInterval) -> String {
     return span.start.formatted(date: date, time: .standard) + " – " + span.end.formatted(date: date, time: .standard)
 }
 
+/// To the minute, with the date only when an entry crosses midnight.
+private func short(_ span: DateInterval) -> String {
+    if Calendar.current.isDate(span.start, inSameDayAs: span.end) {
+        return span.start.formatted(date: .omitted, time: .shortened) + " – " + span.end.formatted(date: .omitted, time: .shortened)
+    }
+    let style = Date.FormatStyle.dateTime.day().month(.abbreviated).hour().minute()
+    return span.start.formatted(style) + " – " + span.end.formatted(style)
+}
+
 struct ReviewView: View {
     @Environment(HistoryStore.self) private var history
     @Environment(TimerStore.self) private var timer
@@ -77,134 +134,201 @@ struct ReviewView: View {
     @Environment(Clock.self) private var clock
     @Environment(PetStore.self) private var pet
     @State private var result: String?
-    @State private var preview: [LoggedEntry]?
+    /// IDs lined up to send. The panel always shows their latest details.
+    @State private var preview: [String]?
+    @State private var unticked: Set<String> = []
+    @State private var fixing = true
     @State private var selectedConflict: String?
-    @State private var verify: LoggedEntry?
+    @State private var deleting: LoggedEntry?
     @State private var didResolve = false
     @State private var showOriginals = false
     @State private var rate: LoggedEntry?
 
+    private static let portal = URL(string: "https://create.withmoxie.com/")!
+
     var body: some View {
-        let data = ReviewDay(date: ui.reviewDate, history: history, timer: timer, settings: settings, now: clock.now)
-        HStack(spacing: 0) {
+        let _ = clock.minute
+        let data = ReviewDay(date: ui.reviewDate, unsent: ui.reviewUnsent, history: history, timer: timer, settings: settings, now: Date.now)
+        let narrow = ui.expandedSize.width < 860
+        let layout = narrow ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        layout {
             ledger(data).padding(22).frame(maxWidth: .infinity)
             Divider()
             VStack(alignment: .leading, spacing: 15) {
-                if let preview { confirmation(data, snapshot: preview) }
-                else if let problem = data.conflicts.first(where: { $0.id == selectedConflict }) ?? data.conflicts.first {
-                    let blocked = problem.entries.contains { item in data.open.contains { $0.id == item.id } || item.needsVerification == true }
-                    if blocked {
-                        Text("Shared time").font(.title.bold())
-                        Text("Stop the overlapping timers and verify any uncertain saves before splitting the time.")
-                        ScrollView {
-                            ForEach(data.open.filter { problem.entries.contains($0) }) { row in
-                                Text(row.draft.title + " · " + DurationFormat.clock(row.duration))
-                            }
-                        }
-                        Button("View timers") { ui.home() }.buttonStyle(PrimaryButtonStyle())
-                        Spacer()
-                    } else {
-                        AllocationPanel(problem: problem, entries: data.entries, count: data.conflicts.count) { parts in
-                            let old = problem.entries.filter(\.editable)
-                            if history.applyAllocation(old: old, parts: parts) {
-                                selectedConflict = nil
-                                result = "Saved on this Mac."
-                                didResolve = true
-                            }
-                        }.id(problem.id)
-                    }
+                if let preview { confirmation(data, ids: preview) }
+                else if fixing, let problem = data.conflicts.first(where: { $0.id == selectedConflict }) ?? data.conflicts.first {
+                    overlap(problem, data: data)
                 } else { summary(data) }
                 if let message = history.storageError ?? result ?? pet.question(.review) {
                     Text(message).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 }
-            }.padding(28).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(Theme.cream)
+            }.padding(24).frame(maxWidth: narrow ? .infinity : 384, maxHeight: .infinity, alignment: .topLeading).background(Theme.cream)
         }.frame(maxHeight: .infinity)
+        .onAppear { fixing = !ui.reviewUnsent }
         .task(id: data.day) {
-            if timer.live?.isActive == true {
-                await MoxieEntriesCache.shared.refresh(data.day, force: true)
-                let remote = MoxieEntriesCache.shared.entries(for: data.day)
-                for entry in history.pending where entry.needsVerification == true && !timer.isSaving && !timer.inFlight.contains(entry.id) {
-                    if let match = TimerStore.match(entry, in: remote) {
-                        var linked = entry
-                        linked.moxieId = match.id
-                        linked.pending = nil
-                        linked.needsVerification = nil
-                        linked.sendError = nil
-                        history.update(linked)
-                    }
-                }
-            }
+            guard timer.live?.isActive == true else { return }
+            let settled = await timer.settleUncertain()
+            if settled.linked > 0 { result = "\(settled.linked) held \(settled.linked == 1 ? "entry was" : "entries were") already in Moxie." }
+            await MoxieEntriesCache.shared.refresh(data.day, force: true)
         }
-        .onChange(of: ui.reviewDate) { preview = nil; selectedConflict = nil; result = nil; didResolve = false }
+        .onChange(of: ui.reviewDate) { reset() }
+        .onChange(of: ui.reviewUnsent) { reset() }
         .popover(item: $rate) { RateEditor(draft: $0.draft).padding().frame(width: 350) }
-        .confirmationDialog("Did you find this entry in Moxie?", isPresented: Binding(get: { verify != nil }, set: { if !$0 { verify = nil } }),
-                            titleVisibility: .visible, presenting: verify) { item in
-            Button("Yes, already saved") { guard !timer.inFlight.contains(item.id) else { return }; history.verify(item, sent: true) }
-            Button("I checked. It wasn’t saved or running.") { guard !timer.inFlight.contains(item.id) else { return }; history.verify(item, sent: false) }
+        .confirmationDialog("Delete this entry from this Mac?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible, presenting: deleting) { item in
+            Button("Delete", role: .destructive) {
+                guard !timer.inFlight.contains(item.id) else { return }
+                history.remove(item)
+                result = "Deleted from this Mac."
+            }
             Button("Cancel", role: .cancel) {}
-        } message: { item in Text(item.draft.title + " · " + exact(item.interval)) }
+        } message: { item in Text(item.draft.title + " · " + exact(item.interval) + "\nIt was never confirmed in Moxie. This can’t be undone.") }
     }
+
+    private func reset() {
+        preview = nil
+        selectedConflict = nil
+        result = nil
+        didResolve = false
+        fixing = !ui.reviewUnsent
+    }
+
+    // MARK: Entries
 
     private func ledger(_ data: ReviewDay) -> some View {
         @Bindable var ui = ui
-        let rows = showOriginals ? data.originals.sorted { $0.start < $1.start } : data.entries + data.open
+        let unsent = ui.reviewUnsent
+        let total = history.pending.count
         return VStack(alignment: .leading, spacing: 14) {
-            HStack {
+            HStack(spacing: 10) {
                 CircleIconButton(systemName: "xmark", size: 25, help: "Back to timers") { ui.home() }
-                Text("Review time").font(.title2.bold())
+                Text("Review time").font(.title2.bold()).fixedSize()
+                Picker("Show", selection: Binding(get: { ui.reviewUnsent }, set: { ui.reviewUnsent = $0 })) {
+                    Text("Day").tag(false)
+                    Text(total == 0 ? "Unsent" : "Unsent · \(total)").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 WindowDragArea().frame(maxWidth: .infinity).frame(height: 30)
-                Button { move(-1) } label: { Image(systemName: "chevron.left") }
-                DatePicker("Day", selection: $ui.reviewDate, in: ...Date.now, displayedComponents: .date)
-                    .labelsHidden().datePickerStyle(.field)
-                Button { move(1) } label: { Image(systemName: "chevron.right") }.disabled(Calendar.current.isDateInToday(ui.reviewDate))
+                if !unsent {
+                    Button { move(-1) } label: { Image(systemName: "chevron.left") }.help("Previous day")
+                    DatePicker("Day", selection: $ui.reviewDate, in: ...Date.now, displayedComponents: .date)
+                        .labelsHidden().datePickerStyle(.field)
+                    Button { move(1) } label: { Image(systemName: "chevron.right") }.help("Next day").disabled(Calendar.current.isDateInToday(ui.reviewDate))
+                }
             }.buttonStyle(.plain)
-            HStack(spacing: 34) {
-                metric("Time tracked", Billing.tracked(data.entries + data.open, in: data.day))
-                metric("Timer total", data.originals.reduce(0) { $0 + ($1.interval.intersection(with: data.day)?.duration ?? 0) })
-                Spacer()
-                Menu {
-                    Button("Today") { ui.reviewDate = .now }
-                    Button("Recent & weekly view") { ui.home(.recent) }
-                    Button("Insights") { ui.home(.insights) }
-                    Toggle("Original intervals", isOn: $showOriginals)
-                    Divider()
-                    ForEach(Array(Set(history.pending.map { Calendar.current.startOfDay(for: $0.start) })).sorted(by: >), id: \.self) { date in
-                        Button("Held · " + date.formatted(date: .abbreviated, time: .omitted)) { ui.reviewDate = date }
-                    }
-                } label: { Image(systemName: "ellipsis.circle") }.fixedSize().menuStyle(.borderlessButton).help("Weekly view, original timers and held days")
-            }
+            if unsent { unsentTotals(data) } else { dayTotals(data) }
             Divider()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if showOriginals { Text("Original intervals · read only").bold().foregroundStyle(Theme.navy) }
-                    if rows.isEmpty { Text("No time recorded yet.").foregroundStyle(Theme.muted).padding(.vertical, 16) }
-                    ForEach(rows) { row in
-                        rowView(row, data: data).disabled(showOriginals || timer.isSending)
-                        Divider()
-                    }
-                    ForEach(data.gaps, id: \.self) { gap in
-                        HStack {
-                            Text("Gap · " + exact(gap)).font(.caption).foregroundStyle(Theme.muted)
-                            Spacer()
-                            Button("Add") { add(gap) }
-                            Button("Not work") { ReviewDay.skip(gap); result = "Gap dismissed." }
-                        }.buttonStyle(.link).padding(.vertical, 10)
+            if !unsent {
+                DayTimeline(rows: data.entries + data.open, day: data.day, overlaps: Billing.union(data.conflicts.map(\.span)),
+                            working: settings.workWindow(on: ui.reviewDate)) { row in ui.reviewEntryID = row.id } onAdd: { add($0) }
+            }
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if unsent { unsentRows(data) } else { dayRows(data) }
                     }
                 }
-            }
-            HStack {
-                Button("+  Add time") { add(nil) }.buttonStyle(.link)
-                Spacer()
-                Button("Weekly view") { ui.home(.recent) }.buttonStyle(.link)
-                Button("Insights") { ui.home(.insights) }.buttonStyle(.link)
+                .onAppear {
+                    if let id = ui.reviewEntryID ?? ui.reviewPosition { reader.scrollTo(id, anchor: .center) }
+                }
+                .onChange(of: ui.reviewEntryID) { _, id in
+                    if let id { withAnimation { reader.scrollTo(id, anchor: .center) } }
+                }
             }
             Divider()
             HStack {
-                Text("\(data.held.count) held on this Mac").foregroundStyle(Theme.muted)
+                Button("+  Add time") { add(nil) }.buttonStyle(.link)
+                Text(data.held.isEmpty ? "Nothing waiting to send" : "\(data.held.count) not sent yet").foregroundStyle(Theme.muted)
                 Spacer()
-                Button("Preview send") { preview = data.ready }.buttonStyle(PrimaryButtonStyle())
-                    .disabled(data.ready.isEmpty || !data.canReview || timer.isSending || preview != nil)
+                Button(data.ready.isEmpty ? "Send to Moxie" : "Send \(data.ready.count) ready to Moxie…") { offer(data.ready) }
+                    .buttonStyle(PrimaryButtonStyle()).disabled(data.ready.isEmpty || timer.isSending || preview != nil)
+                    .help("You see the full list before anything is sent.")
             }
+        }
+    }
+
+    private func dayTotals(_ data: ReviewDay) -> some View {
+        let rows = data.entries + data.open
+        return HStack(spacing: 18) {
+            metric("Time tracked", Billing.tracked(rows, in: data.day))
+            metric("Billable", Billing.tracked(rows.filter(\.isBillable), in: data.day))
+            metric("Timer total", rows.reduce(0) { $0 + ($1.clipped(to: data.day)?.duration ?? 0) })
+                .help("All entries added up. It’s higher than time tracked when timers ran together.")
+            Spacer()
+            Menu {
+                Button("Today") { ui.reviewDate = .now }
+                Button("Recent & weekly view") { ui.home(.recent) }
+                Button("Insights") { ui.home(.insights) }
+                Toggle("Show times before splits", isOn: $showOriginals)
+            } label: { Image(systemName: "ellipsis.circle") }.fixedSize().menuStyle(.borderlessButton).help("Today, weekly view and original times")
+        }
+    }
+
+    private func unsentTotals(_ data: ReviewDay) -> some View {
+        let held = data.held
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 18) {
+                metric("Not sent", held.reduce(0) { $0 + $1.duration })
+                metric("Billable", held.filter(\.isBillable).reduce(0) { $0 + $1.duration })
+                VStack(alignment: .leading, spacing: 6) {
+                    CapsLabel("Ready")
+                    Text("\(data.ready.count) of \(held.count)").font(.system(size: 26, weight: .bold)).monospacedDigit()
+                }
+                Spacer()
+            }
+            Text("Time saved on this Mac, from every day. Edit it here, then send it to Moxie when you’re happy with it.")
+                .font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private func dayRows(_ data: ReviewDay) -> some View {
+        let rows = data.entries + data.open
+        let sections = Dictionary(grouping: rows) { row in
+            if data.open.contains(row) { return 1 }
+            if !row.isPending { return 3 }
+            return data.blocker(row) != nil || row.maybeSent || row.sendError != nil ? 0 : 2
+        }
+        if rows.isEmpty { Text("No time recorded yet.").foregroundStyle(Theme.muted).padding(.vertical, 16) }
+        ForEach(showOriginals ? [4] : [0, 1, 2, 3], id: \.self) { section in
+            let group = section == 4 ? data.originals : sections[section] ?? []
+            if !group.isEmpty {
+                Text(["Check before sending", "Open timers", "Ready to send", "Recorded", "Times before splits · read only"][section])
+                    .font(.headline).padding(.vertical, 8)
+                rowList(group, data: data)
+            }
+        }
+        ForEach(data.gaps, id: \.self) { gap in
+            HStack {
+                Text("No time recorded · " + exact(gap)).font(.caption).foregroundStyle(Theme.muted)
+                Spacer()
+                Button("Add time") { add(gap) }
+                Button("Wasn’t work") { ReviewDay.skip(gap); result = "Gap dismissed." }
+            }.buttonStyle(.link).padding(.vertical, 10)
+        }
+    }
+
+    @ViewBuilder private func unsentRows(_ data: ReviewDay) -> some View {
+        let days = Dictionary(grouping: data.held) { Calendar.current.startOfDay(for: $0.start) }
+        if days.isEmpty {
+            Text("Everything is in Moxie. New time waits here until you send it.").foregroundStyle(Theme.muted).padding(.vertical, 16)
+        }
+        ForEach(days.keys.sorted(by: >), id: \.self) { day in
+            let group = days[day] ?? []
+            HStack {
+                Text(day.formatted(.dateTime.weekday(.wide).day().month(.wide))).font(.headline)
+                Text(DurationFormat.short(group.reduce(0) { $0 + $1.duration })).foregroundStyle(Theme.muted).monospacedDigit()
+                Spacer()
+                Button("See day") { ui.reviewDate = day }.buttonStyle(.link)
+            }.padding(.vertical, 8)
+            rowList(group, data: data)
+        }
+    }
+
+    private func rowList(_ rows: [LoggedEntry], data: ReviewDay) -> some View {
+        ForEach(rows.sorted { $0.start < $1.start }) { row in
+            rowView(row, data: data).disabled(showOriginals && !ui.reviewUnsent || timer.isSending)
+                .background(ui.reviewEntryID == row.id ? Theme.lavender : .clear)
+                .id(row.id)
+            Divider()
         }
     }
 
@@ -216,118 +340,265 @@ struct ReviewView: View {
         }
     }
 
+    private func status(_ item: LoggedEntry, data: ReviewDay) -> (text: String, color: Color) {
+        if data.open.contains(item) { return ("Open timer", Theme.muted) }
+        if item.localOnly == true { return ("Stays on this Mac", Theme.muted) }
+        if !item.isPending { return (item.isBillable ? "In Moxie" : "In Moxie · non-billable", Theme.muted) }
+        if let blocker = data.blocker(item) { return (blocker.label, Theme.danger) }
+        if item.maybeSent { return ("May be in Moxie", Theme.danger) }
+        return (item.isBillable ? settings.rates.estimate([item]) : "Non-billable", Theme.mint)
+    }
+
+    private func note(_ item: LoggedEntry, data: ReviewDay) -> String? {
+        guard item.editable else { return nil }
+        if let copy = TimerStore.sameClient(item, in: data.remote) { return TimerStore.describe(copy) }
+        if item.maybeSent {
+            return data.mcpConnected ? "An earlier send didn’t get an answer from Moxie." :
+                "An earlier send didn’t get an answer. Connect Moxie MCP to check for a copy."
+        }
+        return item.sendError
+    }
+
     private func rowView(_ item: LoggedEntry, data: ReviewDay) -> some View {
         let conflict = data.conflicts.first { $0.entries.contains(item) }
         let active = data.open.contains(item)
-        let status = active ? "Open" : item.localOnly == true ? "Local" : !item.isPending ? "Sent" :
-            item.needsVerification == true ? "Verify" : conflict != nil ? "Overlap" : !item.hasCategory ? "Add client" :
-            !item.isBillable ? "Non-billable" : settings.rates.estimate([item])
+        let held = item.editable && !active
+        let status = status(item, data: data)
+        let blocker = held ? data.blocker(item) : nil
         return HStack(spacing: 10) {
-            Capsule().fill(item.isBillable ? Theme.navy : Theme.coral).frame(width: 4, height: 39)
+            Capsule().fill(TimeColor.of(item)).frame(width: 4, height: 39)
             Button {
                 if active { ui.home() }
-                else if item.needsVerification == true { verify = item }
-                else if let conflict { selectedConflict = conflict.id; preview = nil }
-                else if item.editable { edit(item) }
+                else if item.stopUnconfirmed { ui.route = .sync }
+                else if held { edit(item) }
+                else { ui.reviewEntryID = item.id }
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.draft.title).fontWeight(.semibold).lineLimit(1)
-                    Text((item.draft.client?.name ?? (item.draft.standaloneID != nil ? "Standalone" : "No client")) + " · " + exact(item.interval))
+                    Text((item.draft.client?.name ?? (item.draft.standaloneID != nil ? "Standalone" : "No client")) + " · " + short(item.interval) + (item.pauseNote.map { " · " + $0 } ?? ""))
                         .font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
-                    if let error = item.sendError { Text(error).font(.caption).foregroundStyle(Theme.danger).lineLimit(2) }
+                    if let note = note(item, data: data) {
+                        Text(note).font(.caption).foregroundStyle(Theme.danger).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
-            Text(DurationFormat.short(item.duration)).bold().monospacedDigit()
-            Menu {
-                if !active && item.editable { Button("Edit time or client") { edit(item) } }
-                if item.needsVerification == true { Button("Verify in Moxie…") { verify = item } }
-                if !active, item.editable, item.allocation == nil, let removed = item.excludedIdle {
-                    Button("Restore \(DurationFormat.short(removed.reduce(0) { $0 + $1.duration })) of idle time") {
-                        history.restoreIdle(item)
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(item.needsDurationReview ? "<1s" : DurationFormat.clock(item.duration)).bold().monospacedDigit()
+                Text(status.text).font(.caption.weight(.medium)).foregroundStyle(status.color).lineLimit(1)
+            }.fixedSize()
+            if held {
+                rowButton("pencil", "Edit time, client or notes") { edit(item) }
+                rowButton("paperplane", blocker?.advice ?? "Send this entry to Moxie…") { offer([item]) }.disabled(blocker != nil)
+            }
+            Menu { actions(item, data: data, conflict: conflict, active: active) } label: {
+                Image(systemName: "ellipsis").frame(width: 20, height: 26).contentShape(Rectangle())
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 22).help("More actions").accessibilityLabel("More actions")
+        }.disabled(timer.inFlight.contains(item.id)).padding(.vertical, 10).help(item.draft.title + "\n" + exact(item.interval) + (item.pauseNote.map { "\n" + $0 } ?? ""))
+    }
+
+    private func rowButton(_ icon: String, _ help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.navy)
+                .frame(width: 28, height: 28).background(Theme.navy.opacity(0.08), in: .rect(cornerRadius: 8)).contentShape(Rectangle())
+        }.buttonStyle(.plain).help(help).accessibilityLabel(help)
+    }
+
+    @ViewBuilder private func actions(_ item: LoggedEntry, data: ReviewDay, conflict: Billing.Conflict?, active: Bool) -> some View {
+        if active {
+            Button("Show timer") { ui.home() }
+        } else if item.stopUnconfirmed {
+            Button("Compare timers…") { ui.route = .sync }
+        } else if item.editable {
+            Button("Edit…") { edit(item) }
+            Button("Send to Moxie…") { offer([item]) }.disabled(data.blocker(item) != nil)
+            Button(item.isBillable ? "Make non-billable" : "Make billable") {
+                var copy = item
+                copy.draft.isBillable.toggle()
+                copy.moxieBillable = nil
+                history.update(copy)
+            }
+            if let conflict { Button("Fix overlap…") { preview = nil; fixing = true; selectedConflict = conflict.id } }
+            if item.allocation == nil, let removed = item.excludedIdle {
+                Button("Restore \(DurationFormat.short(removed.reduce(0) { $0 + $1.duration })) of idle time") { history.restoreIdle(item) }
+            }
+            if let group = item.allocation?.group, history.canUndoAllocation(group) {
+                Button("Undo split") { history.undoAllocation(group) }
+            }
+            if item.draft.client != nil { Button("Set hourly rate…") { rate = item } }
+            Divider()
+            Button("Already in Moxie, don’t send") {
+                history.markSent(item)
+                result = "Marked as already in Moxie. Use the entry’s menu to undo."
+            }
+            Button("Delete…", role: .destructive) { deleting = item }
+        } else {
+            if item.localOnly != true { Link("Open Moxie", destination: Self.portal) }
+            if canEditInMoxie(item) { Button("Edit saved entry…") { edit(item) } }
+            if let group = item.allocation?.group, history.canUndoAllocation(group) {
+                Button("Undo split") { history.undoAllocation(group) }
+            }
+            if item.draft.client != nil { Button("Set hourly rate…") { rate = item } }
+            if item.moxieId == nil && item.localOnly != true {
+                Button("Not in Moxie? Hold it again") {
+                    history.holdAgain(item)
+                    result = "Back in your unsent time."
+                }
+            }
+        }
+    }
+
+    private func canEditInMoxie(_ item: LoggedEntry) -> Bool {
+        guard item.id.hasPrefix("moxie-"), let id = item.moxieId, timer.live?.isActive == true else { return false }
+        return MoxieEntriesCache.shared.entry(moxieId: id)?.isInvoiced == false
+    }
+
+    // MARK: Side panel
+
+    @ViewBuilder private func overlap(_ problem: Billing.Conflict, data: ReviewDay) -> some View {
+        Button { fixing = false; selectedConflict = nil } label: { Label("Back to summary", systemImage: "chevron.left") }.buttonStyle(.link)
+        if problem.entries.contains(where: { item in data.open.contains { $0.id == item.id } || item.stopUnconfirmed }) {
+            Text("Shared time").font(.title.bold())
+            Text("Stop these timers before splitting the time.")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(problem.entries) { row in
+                        HStack(alignment: .firstTextBaseline, spacing: 14) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(row.draft.title).fontWeight(.medium).lineLimit(2).help(row.draft.title)
+                                Text(status(row, data: data).text).font(.caption).foregroundStyle(Theme.muted)
+                            }
+                            Spacer()
+                            Text(DurationFormat.clock(row.duration)).monospacedDigit().fixedSize()
+                        }
                     }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if problem.entries.contains(where: \.stopUnconfirmed) {
+                Button("Compare timers") { ui.route = .sync }.buttonStyle(PrimaryButtonStyle())
+            } else {
+                Button("View timers") { ui.home() }.buttonStyle(PrimaryButtonStyle())
+            }
+            Spacer()
+        } else {
+            AllocationPanel(problem: problem, entries: data.entries, count: data.conflicts.count) { parts in
+                if history.applyAllocation(old: problem.entries.filter(\.editable), parts: parts) {
+                    selectedConflict = nil
+                    result = "Saved on this Mac."
+                    didResolve = true
                 }
-                if item.draft.client != nil { Button("Hourly rate") { rate = item } }
-                if let conflict { Button("See overlap") { preview = nil; selectedConflict = conflict.id } }
-                if let group = item.allocation?.group, history.canUndoAllocation(group) {
-                    Button("Undo split") { history.undoAllocation(group) }
-                }
-                Button("View original intervals") { showOriginals = true }
-            } label: {
-                Text(status).font(.caption.bold()).foregroundStyle(conflict != nil ? Theme.danger : Theme.navy)
-            }.menuStyle(.borderlessButton).frame(width: 108)
-        }.disabled(timer.inFlight.contains(item.id)).padding(.vertical, 12).help(item.draft.title + "\n" + exact(item.interval))
+            }.id(problem.id)
+        }
     }
 
     private func summary(_ data: ReviewDay) -> some View {
         let held = data.held
         let billable = held.filter(\.isBillable)
-        let reviewed = settings.quest == .invoice && pet.rewardDay == StatsStore.key(ui.reviewDate)
-        return VStack(alignment: .leading, spacing: 16) {
-            Text("Day summary").font(.title.bold())
-            Text(ui.reviewDate.formatted(date: .complete, time: .omitted)).foregroundStyle(Theme.muted)
-            metric("Estimated billable total · held", billable.reduce(0) { $0 + $1.duration })
+        let unsent = ui.reviewUnsent
+        let blocked = held.filter { data.blocker($0) != nil && data.blocker($0) != .overlap }.count
+        let doubtful = held.filter { data.blocker($0) == nil && $0.maybeSent }.count
+        let reviewed = pet.questsDone(on: ui.reviewDate).contains(.invoice)
+        return VStack(alignment: .leading, spacing: 14) {
+            Text(unsent ? "Before you send" : "Day summary").font(.title.bold())
+            if !unsent { Text(ui.reviewDate.formatted(date: .complete, time: .omitted)).foregroundStyle(Theme.muted) }
+            metric("Unsent billable time", billable.reduce(0) { $0 + $1.duration })
             Text(settings.rates.estimate(billable)).font(.title2.bold()).foregroundStyle(Theme.mint)
             Divider()
-            if !data.canReview { Text("Add missing clients and verify uncertain saves to continue.").foregroundStyle(Theme.danger) }
-            if !data.open.isEmpty { Text("\(data.open.count) open intervals are excluded from sending.") }
-            if held.contains(where: { !$0.isBillable && !$0.hasCategory }) { Text("Non-billable entries without a client or task stay on this Mac.") }
-            if !data.mcpConnected && held.contains(where: { $0.draft.standaloneID != nil }) {
-                Text("Connect Moxie MCP to send standalone time. These entries are held on this Mac.")
+            if !data.conflicts.isEmpty {
+                Button("Fix \(data.conflicts.count) \(data.conflicts.count == 1 ? "overlap" : "overlaps")") { fixing = true }.buttonStyle(ChipButtonStyle())
             }
-            if !data.gaps.isEmpty { Text("\(data.gaps.count) possible gaps. Add work or dismiss breaks.") }
+            if doubtful > 0 {
+                Text("\(doubtful) \(doubtful == 1 ? "entry" : "entries") may already be in Moxie. Check the time, then send or remove \(doubtful == 1 ? "it" : "them").")
+                    .foregroundStyle(Theme.danger)
+            }
+            if blocked > 0 { Text("\(blocked) \(blocked == 1 ? "entry needs" : "entries need") a client or a time check first.").foregroundStyle(Theme.danger) }
+            if held.isEmpty { Text("Nothing is waiting to be sent.").foregroundStyle(Theme.muted) }
+            if !data.open.isEmpty && !unsent { Text("\(data.open.count) open \(data.open.count == 1 ? "timer isn’t" : "timers aren’t") included until stopped.") }
+            if !data.mcpConnected && held.contains(where: { $0.draft.standaloneID != nil }) {
+                Text("Connect Moxie MCP to send standalone time.")
+            }
+            if !data.gaps.isEmpty { Text("\(data.gaps.count) \(data.gaps.count == 1 ? "gap" : "gaps") with no time recorded. Add work, or mark it as not work.") }
             if let error = MoxieEntriesCache.shared.lastError { Text(error).font(.caption).foregroundStyle(Theme.danger) }
-            if settings.showQuest && settings.petEnabled && Calendar.current.isDateInToday(ui.reviewDate) {
+            if settings.showQuest && settings.petEnabled && !unsent && Calendar.current.isDateInToday(ui.reviewDate) {
                 QuestProgress(compact: true)
             }
             Spacer()
-            Button(reviewed ? "Review complete" : "Finish review") {
-                pet.completeQuest(.invoice, facts: PhraseFacts(missingClients: held.filter { !$0.hasCategory }.count, resolvedOverlap: didResolve))
-                result = "Review complete. Time stays here until you send it."
-            }.buttonStyle(PrimaryButtonStyle())
-                .disabled(!data.canReview || !data.gaps.isEmpty || !data.entries.contains(where: \.hasCategory) || !Calendar.current.isDateInToday(ui.reviewDate))
-        }
+            if !unsent {
+                Button(reviewed ? "Review complete" : "Finish review") {
+                    pet.completeQuest(.invoice, facts: PhraseFacts(missingClients: held.filter { !$0.hasCategory }.count, resolvedOverlap: didResolve))
+                    result = "Review complete. Time stays here until you send it."
+                }.buttonStyle(PrimaryButtonStyle())
+                    .disabled(!data.canReview || !data.gaps.isEmpty || !data.entries.contains(where: \.hasCategory) || !Calendar.current.isDateInToday(ui.reviewDate))
+            }
+        }.fixedSize(horizontal: false, vertical: false)
     }
 
-    private func confirmation(_ data: ReviewDay, snapshot: [LoggedEntry]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Confirm time entries").font(.title.bold())
-            Text("Sending records time in Moxie. It won’t issue an invoice.").foregroundStyle(Theme.muted)
+    private func offer(_ rows: [LoggedEntry]) {
+        unticked = []
+        result = nil
+        preview = rows.map(\.id)
+    }
+
+    private func confirmation(_ data: ReviewDay, ids: [String]) -> some View {
+        let rows = data.held.filter { ids.contains($0.id) }
+        let chosen = rows.filter { !unticked.contains($0.id) && data.blocker($0) == nil }
+        let doubtful = chosen.filter(\.maybeSent)
+        let needsSetup = !settings.isConfigured && chosen.contains { $0.draft.client != nil }
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Send to Moxie").font(.title.bold())
+            Text("This records the time in Moxie. It doesn’t create an invoice.").foregroundStyle(Theme.muted)
+            if rows.isEmpty { Text("These entries are no longer waiting to be sent.") }
             ScrollView {
-                let ids = Set(snapshot.map(\.id))
-                let current = snapshot.map { proposed in data.entries.first { $0.id == proposed.id } ?? proposed }
-                ForEach(current + data.entries.filter { !$0.isPending && !ids.contains($0.id) }) { item in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.draft.title + " · " + item.draft.contextLabel).bold()
-                        Text(item.start.formatted() + " · " + exact(item.interval))
-                        Text((item.localOnly == true ? "Local only" : item.isPending ? "To send" : "Already sent") + (item.isBillable ? " · Billable" : " · Non-billable"))
-                            .foregroundStyle(Theme.mint)
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(10).background(.white, in: .rect(cornerRadius: 10))
+                LazyVStack(spacing: 8) {
+                    ForEach(rows) { item in
+                        let blocker = data.blocker(item)
+                        HStack(alignment: .top, spacing: 10) {
+                            Toggle("Send " + item.draft.title, isOn: Binding(get: { blocker == nil && !unticked.contains(item.id) }, set: {
+                                if $0 { unticked.remove(item.id) } else { unticked.insert(item.id) }
+                            })).labelsHidden().toggleStyle(.checkbox).disabled(blocker != nil)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.draft.title).bold().lineLimit(2)
+                                Text(item.draft.contextLabel).font(.caption).lineLimit(1)
+                                Text(item.start.formatted(.dateTime.weekday().day().month()) + " · " + short(item.interval)).font(.caption).foregroundStyle(Theme.muted)
+                                Text(DurationFormat.clock(item.duration) + (item.isBillable ? " · Billable" : " · Non-billable")).font(.caption.bold())
+                                    .foregroundStyle(item.isBillable ? Theme.navy : Theme.mint).monospacedDigit()
+                                if let warning = blocker?.advice ?? note(item, data: data) {
+                                    Text(warning).font(.caption).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                            rowButton("pencil", "Edit time, client or notes") { edit(item) }
+                        }.padding(10).background(.white, in: .rect(cornerRadius: 10))
+                    }
                 }
             }
-            Text(settings.rates.estimate(snapshot)).bold()
-            let needsSetup = !settings.isConfigured && snapshot.contains { $0.draft.client != nil }
+            Text(DurationFormat.short(chosen.reduce(0) { $0 + $1.duration }) + " · " + settings.rates.estimate(chosen)).bold()
             if needsSetup { Button("Set up Moxie") { ui.settingsPage = "Moxie account"; ui.route = .settings } }
             HStack {
                 Button("Back") { preview = nil }.buttonStyle(ChipButtonStyle())
                 Spacer()
-                Button(timer.isSending ? "Sending…" : "Send \(snapshot.count) to Moxie") {
+                Button(timer.isSending ? "Sending…" : doubtful.isEmpty ? "Send \(chosen.count) to Moxie" : "Send \(chosen.count) anyway") {
                     Task {
-                        let outcome = await timer.sendPending(ids: Set(snapshot.map(\.id)))
-                        result = "\(outcome.sent) sent · \(outcome.failed) failed · \(outcome.skipped) held"
+                        let outcome = await timer.sendPending(ids: Set(chosen.map(\.id)), confirmed: Set(doubtful.map(\.id)))
+                        let missed = outcome.failed + outcome.skipped
+                        result = "\(outcome.sent) sent to Moxie." + (missed > 0 ? " \(missed) not sent. The reason is on each entry." : "")
                         preview = nil
+                        await MoxieEntriesCache.shared.refresh(data.day, force: true)
                     }
-                }.buttonStyle(PrimaryButtonStyle()).disabled(needsSetup || timer.isSending || data.ready != snapshot || !data.canReview)
+                }.buttonStyle(PrimaryButtonStyle()).disabled(needsSetup || timer.isSending || chosen.isEmpty)
             }
         }
     }
 
+    // MARK: Navigation
+
     private func edit(_ item: LoggedEntry) {
+        ui.reviewPosition = item.id
+        ui.reviewEntryID = nil
         ui.editorSeed = .init(editId: item.id, returnTo: .review)
         ui.route = .addEntry
     }
 
     private func add(_ gap: DateInterval?) {
-        let end = min(Date.now, Calendar.current.dateInterval(of: .day, for: ui.reviewDate)!.end)
+        let end = ui.reviewUnsent ? Date.now : min(Date.now, Calendar.current.dateInterval(of: .day, for: ui.reviewDate)!.end)
         ui.editorSeed = .init(start: gap?.start, end: gap?.end ?? end, returnTo: .review)
         ui.route = .addEntry
     }
@@ -369,9 +640,13 @@ private struct AllocationPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
                     timeline
-                    Text(problem.locked ? "Already recorded in Moxie" : "Who should be billed?").font(.headline)
+                    Text(problem.locked ? "Already recorded" : "Who should be billed?").font(.headline)
                     if problem.locked {
-                        Text("Keep the saved entry and exclude this interval from the remaining timers.")
+                        Text("Moxie keeps its entry. This time comes off your held entry, so it isn’t billed twice.").fixedSize(horizontal: false, vertical: true)
+                        if let paused = problem.entries.first(where: { !$0.editable && $0.pauseNote != nil })?.paused {
+                            Text("Moxie’s entry was paused for \(DurationFormat.short(paused)), but Moxie doesn’t say when. If you did this work during a pause, don’t apply this.")
+                                .foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true)
+                        }
                     } else {
                         Picker("Allocate", selection: $selection) {
                             Text("Split time").tag("split")
@@ -409,7 +684,7 @@ private struct AllocationPanel: View {
                     Text(settings.rates.estimate(proposal)).foregroundStyle(Theme.mint).bold()
                 }
             } else { Text("Allocate up to \(problem.seconds) seconds.").foregroundStyle(Theme.danger) }
-            Button { if let parts { apply(parts) } } label: { Text("Apply split").frame(maxWidth: .infinity) }
+            Button { if let parts { apply(parts) } } label: { Text(problem.locked ? "Keep Moxie’s time" : "Apply split").frame(maxWidth: .infinity) }
                 .buttonStyle(PrimaryButtonStyle()).disabled(parts == nil)
         }.onAppear { choose() }
     }
@@ -432,7 +707,7 @@ private struct AllocationPanel: View {
                 GeometryReader { geo in
                     let unit = geo.size.width / width
                     RoundedRectangle(cornerRadius: 7).fill(index == 0 ? Theme.navy : Theme.coral)
-                        .frame(width: max(3, unit * item.duration))
+                        .frame(width: max(3, unit * item.interval.duration))
                         .offset(x: unit * item.start.timeIntervalSince(start))
                         .overlay(alignment: .leading) { Text(item.draft.title).font(.caption.bold()).lineLimit(1).padding(.horizontal, 8).background(.white.opacity(0.9), in: Capsule()) }
                 }.frame(height: 30)

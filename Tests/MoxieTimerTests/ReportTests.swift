@@ -1,5 +1,6 @@
 import XCTest
 import PDFKit
+import SwiftUI
 @testable import MoxieTimer
 
 @MainActor private final class ReportFixture: ReportSource {
@@ -14,6 +15,10 @@ import PDFKit
     var count = 0
     var pending = 0
     var notifications: [String] = []
+    /// Accepted entry edits, and an id Moxie refuses (already on an invoice).
+    var updates: [[String: Any]] = []
+    var invoiced: String?
+    var ticket: String?
     var cycle = ReportCycle(endingIn: Date(timeIntervalSince1970: 1792022400), day: 25)
     func read(_ tool: String, _ arguments: [String: Any], intent: String) async throws -> [String: Any] {
         XCTAssertFalse(intent.isEmpty)
@@ -23,6 +28,11 @@ import PDFKit
         case "clients_list":
             XCTAssertEqual(arguments["archived"] as? String, "all")
             return ["clients": [["name":"Studio", "id":"C"],["name":"Studio Ltd", "id":"D"]], "next_cursor":NSNull()]
+        case "time_entries_update":
+            if arguments["timeEntryId"] as? String == invoiced { throw ReportProblem("This entry is on an invoice.") }
+            updates.append(arguments)
+            return [:]
+        case "projects_list": return ["projects": [["id":"P","clientId":"C","name":"Site care"],["id":"Q","clientId":"C","name":"Studio redesign"]], "next_cursor":NSNull()]
         case "time_entries_list":
             requests.append(arguments)
             XCTAssertNil(arguments["userId"])
@@ -32,7 +42,7 @@ import PDFKit
                                      "timerStart":cycle.earliest,"timerEnd":cycle.start.addingTimeInterval(4100).formatted(.iso8601),
                                      "durationSeconds":3601, "pausedSeconds":499, "billable":false]
             if !noDescription { data["taskName"] = "Updates" }
-            if cursor == 0 { return ["timeEntries":[data], "next_cursor":repeatingCursor ? 0 : 7] }
+            if cursor == 0 { return ["timeEntries":[patched(data)], "next_cursor":repeatingCursor ? 0 : 7] }
             var other = data
             other["id"] = "two"
             other["billable"] = true
@@ -49,7 +59,8 @@ import PDFKit
                 unassigned["projectId"] = nil
                 unassigned["durationSeconds"] = 120
                 unassigned["taskName"] = nil
-                return ["timeEntries":[data, other, unassigned], "next_cursor":NSNull()]
+                unassigned["ticketName"] = ticket
+                return ["timeEntries":[data, other, unassigned].map(patched), "next_cursor":NSNull()]
             }
             return ["timeEntries":[data,other], "next_cursor":NSNull()]
         case "projects_get":
@@ -59,6 +70,19 @@ import PDFKit
             return ["id":"P","clientId":"C","name":"Site care", "minHours":18,"maxHours":30]
         default: throw ReportProblem("Unexpected report request")
         }
+    }
+}
+
+extension ReportFixture {
+    /// The entry after every accepted edit, the way Moxie would send it back.
+    fileprivate func patched(_ row: [String: Any]) -> [String: Any] {
+        var row = row
+        for update in updates where update["timeEntryId"] as? String == row["id"] as? String {
+            let names = ["projectId": "projectName", "ticketId": "ticketName", "taskId": "taskName"]
+            for field in update["clearFields"] as? [String] ?? [] { row[field] = nil; names[field].map { row[$0] = nil } }
+            for key in ["projectId", "billable", "notes"] { if let value = update[key] { row[key] = value } }
+        }
+        return row
     }
 }
 
@@ -362,5 +386,98 @@ extension ReportTests {
             let empty = try await ReportRenderer.render(client:plan.client,cycle:cycle,payload:ReportPayload(timeEntries:[],projects:[]))
             XCTAssertTrue(FileManager.default.fileExists(atPath:empty.path))
         }
+    }
+
+    func testGivingAnEntryAProjectKeepsTheTicketInTheNotes() async throws {
+        fixture.mixedProjects = true
+        fixture.ticket = "1179: Sales CRM"
+        let store = store()
+        var local: [String] = []
+        store.edited = { entry, _ in local.append(entry.id) }
+        await store.refresh(plan, fixture.cycle)
+        let entry = try XCTUnwrap(store.snapshot(plan, fixture.cycle)?.payload.timeEntries.first { !$0.hasProject })
+        XCTAssertNil(ReportEntryChange(entry).arguments(for: entry), "Nothing changed, nothing to send")
+
+        var change = ReportEntryChange(entry)
+        change.project = Ref(id: "Q", name: "Studio redesign")
+        change.billable = true
+        let saved = await store.edit([(entry: entry, change: change)], plan: plan, cycle: fixture.cycle)
+        XCTAssertTrue(saved, store.problem ?? "")
+        let sent = try XCTUnwrap(fixture.updates.first)
+        XCTAssertEqual(sent["projectId"] as? String, "Q")
+        XCTAssertEqual(sent["billable"] as? Bool, true)
+        XCTAssertEqual(sent["notes"] as? String, "1179: Sales CRM")
+        XCTAssertEqual(sent["clearFields"] as? [String], ["ticketId"])
+        XCTAssertNil(sent["timerStart"], "The time itself is never touched")
+        XCTAssertEqual(local, [entry.id])
+        let after = try XCTUnwrap(store.snapshot(plan, fixture.cycle)?.payload.timeEntries.first { $0.id == entry.id })
+        XCTAssertEqual(after.projectId, "Q")
+        XCTAssertEqual(after.billable, true)
+    }
+
+    func testChangingOnlyBillingSendsOnlyBilling() async throws {
+        fixture.mixedProjects = true
+        let store = store()
+        await store.refresh(plan, fixture.cycle)
+        let entry = try XCTUnwrap(store.snapshot(plan, fixture.cycle)?.payload.timeEntries.first { $0.id == "one" })
+        var change = ReportEntryChange(entry)
+        change.billable.toggle()
+        let sent = try XCTUnwrap(change.arguments(for: entry))
+        XCTAssertEqual(Set(sent.keys), ["timeEntryId", "billable"])
+    }
+
+    func testARefusedEntryIsReportedAndTheRestKept() async throws {
+        fixture.mixedProjects = true
+        let store = store()
+        await store.refresh(plan, fixture.cycle)
+        let rows = try XCTUnwrap(store.snapshot(plan, fixture.cycle)?.payload.timeEntries)
+        XCTAssertEqual(rows.map(\.id), ["one", "three", "two"], "Entries keep one order between refreshes")
+        fixture.invoiced = rows.last?.id
+        let work = rows.map { row in
+            var change = ReportEntryChange(row)
+            change.billable = !(row.billable ?? true)
+            return (entry: row, change: change)
+        }
+        let saved = await store.edit(work, plan: plan, cycle: fixture.cycle)
+        XCTAssertFalse(saved)
+        XCTAssertEqual(fixture.updates.count, rows.count - 1)
+        XCTAssertTrue(store.problem?.contains("on an invoice") == true, store.problem ?? "")
+        XCTAssertNotNil(store.snapshot(plan, fixture.cycle), "The report stays on screen. \(store.problem ?? "")")
+    }
+
+    func testMaintenanceDotsClearWhenDoneSkippedOrSeen() throws {
+        let store = store()
+        XCTAssertTrue(store.save(plan, approved: true))
+        let now = plan.current(.now).end.addingTimeInterval(-3600)
+        let item = try XCTUnwrap(store.reminders(at: now, onlyDue: true).first)
+        let signals = store.signals(at: now)
+        let ui = WidgetUI()
+        XCTAssertTrue(ui.hasNew("reports", signals))
+        ui.markSeen("reports", signals)
+        XCTAssertFalse(ui.hasNew("reports", signals))
+        XCTAssertFalse(WidgetUI().hasNew("reports", signals), "Still cleared after a restart")
+        XCTAssertTrue(WidgetUI().hasNew("reports", signals.union(["due:another"])), "Something new brings the dot back")
+        store.skip(item)
+        XCTAssertTrue(store.signals(at: now).isEmpty)
+        store.skip(item, false)
+        XCTAssertEqual(store.signals(at: now), signals)
+        store.finish(item)
+        XCTAssertTrue(store.reminders(at: now, onlyDue: true).isEmpty)
+    }
+
+    func testReportEditingSnapshots() async throws {
+        let model = AppModel(skipKeychainForTesting: true)
+        let shots = try Snapshots(model)
+        var entry = ReportEntry(id: "1", clientId: "C", timerStart: "2026-11-05T16:28:12Z", timerEnd: "2026-11-05T17:01:54Z", durationSeconds: 2022)
+        entry.ticketName = "1179: Sales CRM"
+        var other = entry
+        other = ReportEntry(id: "2", clientId: "C", timerStart: "2026-11-06T09:10:00Z", timerEnd: "2026-11-06T10:01:54Z", durationSeconds: 3022, projectId: "P", projectName: "Site care", taskName: "Page updates", billable: false)
+        var third = entry
+        third = ReportEntry(id: "3", clientId: "C", timerStart: "2026-11-07T09:10:00Z", timerEnd: "2026-11-07T10:01:54Z", durationSeconds: 4022, notes: "Call about the new form")
+        try shots.draw(VStack {
+            ReportEntryList(rows: [entry, other, third], plan: plan, cycle: fixture.cycle, filter: .constant(.all))
+            ReportEntryList(rows: [entry, third], plan: plan, cycle: fixture.cycle, filter: .constant(.unassigned))
+            ReportEntryEditor(entry: entry, plan: plan, cycle: fixture.cycle) {}
+        }.frame(width: 660).padding().background(Theme.cream), "report-entries")
     }
 }

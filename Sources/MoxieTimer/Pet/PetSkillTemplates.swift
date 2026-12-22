@@ -4,6 +4,15 @@ import Foundation
 /// "Reset to template" brings back the version below.
 enum PetSkillTemplates {
     static let all: [PetSkill] = personas + situations
+    static let personas = writtenPersonas.map(filled)
+    static let situations = writtenSituations.map(filled)
+
+    /// Adds the built-in lines for every group the template doesn't write itself.
+    private static func filled(_ skill: PetSkill) -> PetSkill {
+        var skill = skill
+        skill.examples.merge(PetSkillLines.lines(for: skill.id)) { own, _ in own }
+        return skill
+    }
 
     static func template(_ id: String) -> PetSkill? { all.first { $0.id == id } }
 
@@ -12,7 +21,7 @@ enum PetSkillTemplates {
 
     // MARK: Personas
 
-    static let personas: [PetSkill] = [
+    private static let writtenPersonas: [PetSkill] = [
         PetSkill(
             id: "coach", kind: .persona, name: "Coach", template: "coach", base: .coach,
             instructions: """
@@ -102,19 +111,14 @@ enum PetSkillTemplates {
 
     // MARK: Situation rules
 
-    static let situations: [PetSkill] = [
+    private static let writtenSituations: [PetSkill] = [
         PetSkill(
             id: "rough-patch", kind: .situation, name: "Rough patch", template: "rough-patch",
             condition: .roughPatch, moments: PetCondition.roughPatch.defaultMoments, order: 1,
             instructions: """
             I've drifted a lot this hour. Stop teasing and stop pushing. Be steady and kind, and help me restart with \
             one tiny first step on {task}, like opening the file or writing one line.
-            """,
-            examples: [
-                .drift: ["[tender] Rough hour. That's okay. Just open {task}.", "[contemplative] No pressure. One tiny step on {task}.", "[tender] Let's make it small: two minutes on {task}."],
-                .comeback: ["[tender] You came back again. That's what counts.", "[joyful] Good. Tiny step now, nothing more."],
-                .praise: ["[tender] Still here. That's a win today."],
-            ]
+            """
         ),
         PetSkill(
             id: "due-today", kind: .situation, name: "Due today", template: "due-today",
@@ -122,13 +126,7 @@ enum PetSkillTemplates {
             instructions: """
             {task} is due today or already late. Add calm urgency: remind me what's at stake and keep me on it. \
             Don't panic me; make finishing feel doable.
-            """,
-            examples: [
-                .hello: ["[stern] {task} is due today. Let's get it out the door.", "[mundane] Deadline day for {task}. One clean push."],
-                .drift: ["[stern] {task} is due today. {app} isn't.", "[nervous] Deadline's today… back to {task}?", "[stern] Clock's ticking on {task}. Close {app}."],
-                .breaks: ["[stern] Short break. {task} ships today."],
-                .comeback: ["[joyful] Back on {task}. Let's land it today."],
-            ]
+            """
         ),
         PetSkill(
             id: "hyperfocus", kind: .situation, name: "Hyperfocus", template: "hyperfocus",
@@ -136,11 +134,7 @@ enum PetSkillTemplates {
             instructions: """
             I've been going for over 90 minutes without a break. Respect the focus, but push me toward a real break: \
             water, stand up, eyes off the screen. My brain needs it to keep going.
-            """,
-            examples: [
-                .praise: ["[tender] Ninety minutes deep. Time to come up for air.", "[surprised] Whoa, long run! Water and a stretch, please.", "[stern] Great focus. Now take the break you're avoiding."],
-                .breaks: ["[tender] Proper break this time. Stand up, look far away."],
-            ]
+            """
         ),
         PetSkill(
             id: "long-away", kind: .situation, name: "Long time away", template: "long-away",
@@ -148,12 +142,7 @@ enum PetSkillTemplates {
             instructions: """
             I just came back after a long time away. Soft re-entry: no guilt about the gap, remind me what I was on \
             and suggest an easy way back in.
-            """,
-            examples: [
-                .comeback: ["[tender] Welcome back! You were on {task}. Ease in?", "[joyful] Back! Let's warm up with five minutes on {task}."],
-                .hello: ["[tender] Fresh start. What's the one thing?"],
-                .drift: ["[mundane] Back at the desk. Shall we start the timer?"],
-            ]
+            """
         ),
         PetSkill(
             id: "on-fire", kind: .situation, name: "On fire", template: "on-fire",
@@ -161,11 +150,7 @@ enum PetSkillTemplates {
             instructions: """
             I'm on a great run today or this week. Hype it up and mention the run ({streak} days, or how many blocks), \
             and keep the momentum going.
-            """,
-            examples: [
-                .praise: ["[excited] You're on fire today! Keep feeding it 🔥", "[joyful] {streak} days in a row. That's a habit now.", "[excited] Another block! This day is legendary."],
-                .comeback: ["[joyful] Back already. Momentum is yours."],
-            ]
+            """
         ),
         PetSkill(
             id: "late-night", kind: .situation, name: "Late night", template: "late-night",
@@ -173,14 +158,7 @@ enum PetSkillTemplates {
             instructions: """
             It's late. Be gentler and quieter. Encourage wrapping up: finish the current piece, write down the next \
             step for tomorrow, and rest. Don't push for more work.
-            """,
-            examples: [
-                .hello: ["[tender] Late one, huh? Let's keep it short."],
-                .praise: ["[tender] Nice. Maybe that's a good place to stop?", "[contemplative] Good work. Note the next step and rest."],
-                .breaks: ["[tender] It's late. Maybe this break is bedtime?"],
-                .drift: ["[tender] Late night. Finish {task} or call it a day?"],
-                .comeback: ["[tender] Still up? Let's wrap up gently."],
-            ]
+            """
         ),
         PetSkill(
             id: "morning-start", kind: .situation, name: "Morning start", template: "morning-start",
@@ -188,12 +166,7 @@ enum PetSkillTemplates {
             instructions: """
             It's morning and I haven't done a block yet. Set the tone for the day: help me pick the one most \
             important thing and start the first block before email and chats take over.
-            """,
-            examples: [
-                .hello: ["[joyful] Morning! What's the one thing that makes today a win?", "[stern] First block before email. Deal?", "[tender] New day, clean slate. Start small."],
-                .praise: ["[excited] First block underway. The day is yours."],
-                .drift: ["[stern] Morning's slipping. Start the first block?"],
-            ]
+            """
         ),
         PetSkill(
             id: "week-edges", kind: .situation, name: "Friday / Monday", template: "week-edges",
@@ -201,12 +174,7 @@ enum PetSkillTemplates {
             instructions: """
             It's Monday morning or Friday afternoon. Mondays: fresh-week energy, set up the week. Fridays: lighter and \
             playful, help me close loops so the weekend is guilt-free.
-            """,
-            examples: [
-                .hello: ["[joyful] New week! Let's set the pace early.", "[joyful] Friday! Close a few loops, then freedom."],
-                .praise: ["[excited] One less thing haunting your weekend!", "[joyful] Strong start to the week."],
-                .breaks: ["[tender] Friday break. Almost there."],
-            ]
+            """
         ),
     ]
 }

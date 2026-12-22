@@ -9,6 +9,12 @@ final class DurationFormatTests: XCTestCase {
         XCTAssertEqual(DurationFormat.clock(-5), "0:00:00")
     }
 
+    func testComparisonMatchesTheDisplayedSeconds() {
+        XCTAssertEqual(DurationFormat.comparison(local: 23.1, remote: 22.9), "0:00:01 more on this Mac")
+        XCTAssertEqual(DurationFormat.comparison(local: 11.1, remote: 11.9), "Both clocks agree")
+        XCTAssertEqual(DurationFormat.comparison(local: 59.8, remote: 60.1), "0:00:01 more in Moxie")
+    }
+
     func testShort() {
         XCTAssertEqual(DurationFormat.short(0), "0m")
         XCTAssertEqual(DurationFormat.short(29), "0m")   // rounds to nearest minute

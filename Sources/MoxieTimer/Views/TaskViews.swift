@@ -1,149 +1,120 @@
 import SwiftUI
 
-/// All open Moxie tasks, grouped by when they're due.
+/// Open project tasks and tickets, grouped by when they're due.
 struct TaskListView: View {
     let standaloneIDs: Set<String>
+    /// Leaves out timers and filters, for the smaller lists on the main screen.
+    var brief = false
     @Environment(ReportStore.self) private var reports
     @Environment(Clock.self) private var clock
     @Environment(TaskInbox.self) private var inbox
     @Environment(FocusStore.self) private var focus
     @Environment(WidgetUI.self) private var ui
     @Environment(MoxieLiveTimer.self) private var live
-
+    @Environment(HistoryStore.self) private var history
     @Environment(TimerStore.self) private var timer
     @Environment(AppSettings.self) private var settings
-    @State private var query = ""
-    @FocusState private var searching: Bool
+    private var query: String { brief ? "" : ui.taskSearch }
 
     var body: some View {
         @Bindable var inbox = inbox
         let maintenance = maintenanceItems
+        let groups = groups
+        let totals = TrackedTime.totals(history.entries + timer.openEntries(at: clock.minute))
 
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("Moxie tasks", systemImage: "checklist").font(.headline)
-                WindowDragArea().frame(maxWidth: .infinity).frame(height: 24)
-                if inbox.isLoading {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Button { Task { await inbox.refresh(mcp: live.isActive ? live.mcp : nil) } } label: { Image(systemName: "arrow.clockwise") }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Theme.muted)
-                        .help("Reload from Moxie")
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 8) {
+                Label("Project tasks", systemImage: "folder").font(.system(size: 15, weight: .bold))
+                count(groups.reduce(0) { $0 + $1.tasks.count })
+                Spacer(minLength: 0)
+                if inbox.isLoading { ProgressView().controlSize(.small) }
+                if !brief {
+                    Menu {
+                        Toggle("Only mine", isOn: $inbox.onlyMine)
+                        Toggle("Include tickets", isOn: $inbox.includeTickets)
+                    } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Which tasks to list")
                 }
-                Button { ui.route = .addTask } label: { Image(systemName: "plus") }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.navy)
-                    .help("New task")
+                Button { ui.route = .addTask } label: { Label("New", systemImage: "plus") }.buttonStyle(ChipButtonStyle()).help("New task with a client and project")
             }
-
-            FieldBox {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-                    TextField("Find a task, project or ticket", text: $query).textFieldStyle(.plain).focused($searching)
-                    Button("⌘F") { searching = true }.keyboardShortcut("f").buttonStyle(.plain)
-                }
-            }
-
-            HStack(spacing: 14) {
-                Toggle("Only mine", isOn: $inbox.onlyMine)
-                Toggle("Include tickets", isOn: $inbox.includeTickets)
-            }
-            .toggleStyle(.switch)
-            .tint(Theme.navy)
-            .controlSize(.mini)
-            .font(.system(size: 12))
-
-            InboxFilterBar()
-
-            if let banner = focus.banner {
-                CelebrationBanner(message: banner) { focus.banner = nil }
-            }
-            if let error = inbox.lastError {
-                ErrorBanner(message: error) { inbox.lastError = nil }
-            }
-
-            HStack {
-                if settings.isConfigured { AddTaskRow() } else { Button("+  Add a local task") { ui.compose() }.buttonStyle(.link); Spacer() }
-                Button("Pick for me") {
-                    if let first = maintenance.first(where: { $0.item.due(at: clock.now) }) {
-                        ui.compose(first.item.draft(first.work))
-                    } else if let task = groups.first?.tasks.first { ui.compose(task.timerDraft) }
-                    else if let first = maintenance.first { ui.compose(first.item.draft(first.work)) }
-                }.buttonStyle(.link).disabled(groups.isEmpty && maintenance.isEmpty)
-            }
+            if !brief { InboxFilterBar() }
+            if !brief, let banner = focus.banner { CelebrationBanner(message: banner) { focus.banner = nil } }
+            if let error = inbox.lastError { ErrorBanner(message: error) { inbox.lastError = nil } }
+            if !settings.isConfigured { Button("Connect Moxie to see your tasks") { ui.settingsPage = "Moxie account"; ui.route = .settings }.buttonStyle(.link) }
+            else if !brief { AddTaskRow() }
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                    if !timer.clocks.isEmpty {
-                        CapsLabel("In progress").padding(.vertical, 6)
-                        ForEach(timer.clocks.filter { matches($0.draft) }) { item in
-                            ClockRow(item: item)
-                        }
+                LazyVStack(alignment: .leading, spacing: 7) {
+                    if !brief, !timer.clocks.isEmpty {
+                        CapsLabel("In progress").padding(.top, 4)
+                        ForEach(timer.clocks.filter { matches($0.draft) }) { ClockRow(item: $0) }
                     }
-                    if !maintenance.isEmpty {
-                        CapsLabel("Monthly maintenance").padding(.vertical, 8)
-                        ForEach(maintenance) { row in
-                            let item = row.item
-                            HStack {
-                                Button { reports.toggle(row.work, in: item) } label: { Image(systemName: "circle") }
-                                    .help("Mark \(row.work.rawValue) complete for this cycle")
-                                Button { reports.selected = item.plan.id; ui.route = .reports } label: {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(row.work.rawValue).bold()
-                                        Text(item.plan.client.name + " · " + item.project.name).font(.caption).foregroundStyle(Theme.muted)
-                                    }.lineLimit(1)
-                                }
-                                Spacer()
-                                Text("By " + ReportCycle.format(item.cycle.end.addingTimeInterval(-1), "d MMM"))
-                                    .font(.caption.bold()).foregroundStyle(item.due(at: clock.now) ? Theme.danger : Theme.muted)
-                                Button("Start") { ui.compose(item.draft(row.work)) }.buttonStyle(ChipButtonStyle())
-                            }.buttonStyle(.plain).padding(.vertical, 6)
-                            Divider()
-                        }
-                    }
-                    if !timer.saved.isEmpty {
-                        CapsLabel("Up next").padding(.vertical, 6)
+                    if !brief, !timer.saved.isEmpty {
+                        CapsLabel("Saved for later").padding(.top, 4)
                         ForEach(timer.saved.filter(matches), id: \.self) { draft in
                             HStack {
-                                Text(draft.title).lineLimit(1)
+                                Text(draft.title).fontWeight(.semibold).lineLimit(1)
                                 Spacer()
                                 Button("Start") { ui.compose(draft) }.buttonStyle(ChipButtonStyle())
                                 Button { timer.removeSaved(draft) } label: { Image(systemName: "xmark") }
-                                    .buttonStyle(.plain).help("Remove from Up next")
-                            }.padding(.vertical, 6)
+                                    .buttonStyle(.plain).help("Remove from the list")
+                            }.padding(11).background(.white, in: .rect(cornerRadius: 12))
+                                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
                         }
+                    }
+                    let urgent = maintenance.filter { !brief || $0.item.due(at: clock.now) }
+                    if !urgent.isEmpty {
+                        CapsLabel("Monthly maintenance").padding(.top, 4)
+                        ForEach(urgent) { maintenanceCard($0) }
                     }
                     ForEach(groups, id: \.title) { group in
-                        Section {
-                            ForEach(group.tasks) { task in
-                                TaskRow(task: task, isNew: inbox.justAdded.contains(task.id)) {
-                                    ui.compose(task.timerDraft)
-                                }
-                            }
-                        } header: {
-                            HStack {
-                                CapsLabel(group.title)
-                                Spacer()
-                                Text("\(group.tasks.count)").font(.system(size: 11)).foregroundStyle(Theme.faint)
-                            }
-                            .padding(.vertical, 6)
-                            .background(.white)
+                        HStack {
+                            CapsLabel(group.title)
+                            Spacer()
+                            Text("\(group.tasks.count)").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.muted)
+                        }.padding(.top, 5)
+                        ForEach(group.tasks) { task in
+                            TaskCard(task: task, isNew: inbox.justAdded.contains(task.id), tracked: totals[task.id] ?? 0)
                         }
                     }
-                    if groups.isEmpty && !inbox.isLoading && maintenance.isEmpty && timer.saved.isEmpty && timer.clocks.isEmpty {
-                        Text(query.isEmpty ? "No open tasks in Moxie." : "No tasks match “\(query)”.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.muted)
-                            .padding(.vertical, 30)
-                            .frame(maxWidth: .infinity)
+                    if groups.isEmpty && !inbox.isLoading && maintenance.isEmpty && (brief || (timer.saved.isEmpty && timer.clocks.isEmpty)) {
+                        Text(query.isEmpty ? "No open tasks in Moxie." : "No project tasks match “\(query)”.")
+                            .font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+                            .padding(.vertical, 30).frame(maxWidth: .infinity)
                     }
-                }
+                }.padding(.horizontal, 1).padding(.bottom, 8)
             }
             .frame(maxHeight: .infinity)
         }
         .padding(16)
         .task { if settings.isConfigured { await inbox.refreshIfStale(mcp: live.isActive ? live.mcp : nil) } }
+    }
+
+    private func count(_ number: Int) -> some View {
+        Text("\(number)").font(.system(size: 11.5, weight: .bold)).monospacedDigit().foregroundStyle(Theme.navy)
+            .padding(.horizontal, 8).frame(height: 20).background(Theme.lavender, in: .capsule)
+            .accessibilityLabel("\(number) open")
+    }
+
+    private func maintenanceCard(_ row: Maintenance) -> some View {
+        let item = row.item, due = item.due(at: clock.now)
+        return HStack(spacing: 10) {
+            TodoCheckbox(color: Theme.coral, checked: false) { reports.toggle(row.work, in: item) }
+                .help("Mark \(row.work.rawValue) complete for this cycle")
+            Button { reports.selected = item.plan.id; ui.route = .reports } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(row.work.rawValue).font(.system(size: 13.5, weight: .semibold))
+                    Text(item.plan.client.name + " · " + item.project.name).font(.system(size: 11.5)).foregroundStyle(Theme.muted)
+                }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            Text("By " + ReportCycle.format(item.cycle.end.addingTimeInterval(-1), "d MMM"))
+                .font(.system(size: 11, weight: .bold)).foregroundStyle(due ? Theme.danger : Theme.muted)
+            Button { ui.compose(item.draft(row.work)) } label: {
+                Image(systemName: "play.fill").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.navy)
+                    .frame(width: 28, height: 28).background(Theme.lavender, in: .circle)
+            }.help("Start a timer")
+        }.buttonStyle(.plain).padding(11).background(.white, in: .rect(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
     }
 
     private struct Maintenance: Identifiable {

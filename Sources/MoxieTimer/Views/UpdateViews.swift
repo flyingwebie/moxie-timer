@@ -39,8 +39,6 @@ struct UpdateBanner: View {
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 12).fill(Theme.running.opacity(0.08)))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.running.opacity(0.25)))
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
         }
     }
 

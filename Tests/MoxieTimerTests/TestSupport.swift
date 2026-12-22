@@ -18,12 +18,14 @@ class MoxieTestCase: XCTestCase {
     /// behind in the (temporary, but still real) defaults domain.
     static let defaultsKeysUnderTest = [
         "timerState", "focusState", "focusWarmup",
-        "mcpLiveTimer", "mcpRemoteActive", "mirrorIdentity", "promptPreferences", "ignoredGaps",
+        "mcpLiveTimer", "mcpRemoteActive", "mirrorIdentity", "timerConnectionID", "promptPreferences", "ignoredGaps",
         "startChoice", "billingRates", "showQuest", "dailyQuest", "companion", "petState",
-        "petSpecies", "petName", "petEnabled", "petVoiceEngine", "petVoiceVolume",
-        "idleThresholdMinutes", "checkInMinutes", "checkInDuringFocus", "watchDistractions",
+        "petSkills", "petPersona", "petPersonaRotate", "petUseAI", "petUserName", "petLineMemory", "petSpecies", "petName", "petEnabled", "petVoiceEngine", "petVoiceVolume",
+        "idleThresholdMinutes", "idleAwaySince", "idleSleepStart", "checkInMinutes", "checkInDuringFocus", "watchDistractions",
         "inboxOnlyMine", "inboxIncludeTickets", "inboxFilterClient", "inboxFilterProject",
         "holdForReview", "userEmail", "apiBaseURL",
+        "petSkillsFilled", "seenDots", "workDays", "workStartMinutes", "workEndMinutes", "suggestNextJob", "mainLayout", "taskCardFields", "compactTaskCards", "petAccessory",
+        "coachPreferences", "coachTip", "coachBarDay", "petTryOutLoud", "petLowersMusic", "petMusicLevel",
     ]
 
     /// The account's real home from the user database — not affected by HOME / CFFIXED_USER_HOME.
