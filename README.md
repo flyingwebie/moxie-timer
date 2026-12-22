@@ -35,14 +35,52 @@ A quick timer stays local until you assign a client and send it. Use **Tasks** t
 - 🎯 **Focus mode:** type a task, link it to a client and project, press Enter and you're focused. One task at a
   time, a tiny first step, adaptive focus blocks and real breaks.
 - 🧾 **Time you can trust:** entries wait for your end-of-day review, with gap filling and "not tracking" reminders.
-- 📊 **Insights:** hours, focus, billable share and wins by week, month or year, and where the time went per client.
-- 🦊 **A pet that keeps you on track:** it celebrates, worries when you drift, and can talk with a local AI voice.
+- 📊 **Insights and a coach:** hours, focus, billable share and wins by week, month or year, with one tip at a time on
+  how to use your time.
+- 🦊 **A pet that keeps you on track:** it suggests the next job in a speech bubble, celebrates, worries when you drift,
+  and can talk with a local AI voice.
 - 📞 **Calls aware:** breaks, nudges and the pet wait while you're on a call, and the timer keeps going.
 - 🔒 **Local first:** your history, learned projects and AI voices stay on your Mac.
 
+## Stop a timer and check Moxie
+
+![The compact bar with Pause and Stop side by side](docs/images/recovery/running.png)
+
+Click the bar to open the timers, or drag it anywhere to move the widget. The header of the open window
+drags too. Select a row to put that timer on top. To rename one, use **⋯ → Edit this timer**.
+**Pause** leaves the timer open. **Stop** ends the selected timer and records its work in Today.
+Each additional row also has its own controls. Finishing a task is a separate choice.
+
+One timer can be linked to Moxie. Check the status under the title. **Running locally** means
+Stop affects only this Mac. For a linked timer, the widget saves the intervals first, then checks the
+portal clock and saved entries. **Hold for review** keeps the time in Today until you send it.
+With immediate sending enabled, an eligible single interval uses Moxie’s stop-and-save action.
+Split work, missing links, excluded idle time and overlapping billable time need review.
+
+If the widget shows **Compare**, open it to see both totals, start times and the last check.
+Choose **Check again** after reconnecting. A retry is offered only for the same linked clock.
+If the totals disagree, check which intervals to keep before confirming **End linked timer**.
+When Moxie already has a saved entry, confirm that record instead of sending again.
+An unresolved stop survives a restart and stays locked in Today. See the [recovery guide](docs/design/moxie-timer/Recovery-plan.md).
+
+## Main screen
+
+**Settings → Views** has four layouts, each with a drawn preview. The same choice sits behind the layout button on the
+main screen.
+
+- **Timer & day:** the running timer beside project tasks and standalone tasks.
+- **Three columns:** timers, project tasks and standalone tasks side by side.
+- **Tasks first:** the timer in a slim bar, and both task lists below it.
+- **One thing:** the running timer and the next few jobs, nothing else.
+
+With no timer running, the pet suggests the next job in a speech bubble under the bar. Choose **Start**, or ask for
+another. Turn it off under **Settings → Views**.
+
 ## Tasks and standalone time
 
-Open **Tasks** and use **List** for project work or **Focus** for a single task. Connect Moxie MCP and
+Open **Tasks** and use **List** for project work or **Focus** for a single task. Project tasks and standalone tasks
+share the screen equally. **Cards** sets what a task card shows, and whether cards are compact. Opening a task
+shows a **Back** button to the list. Connect Moxie MCP and
 set your workspace email in **Settings → Moxie account**. The right pane shows standalone tasks assigned
 to you. These are shared workspace records without a client or project. Private dock To-Dos stay separate.
 
@@ -86,21 +124,31 @@ More detail:
 
 <img src="docs/images/workspace/review.png" alt="Reviewing a 12-minute overlap and splitting the time" width="100%">
 
-- **Today** shows held entries, untracked gaps, original intervals and running clocks. Stop holds entries
-  on this Mac by default. You can fill or dismiss gaps, restore idle time and review the day at 17:30.
+- **Today** shows held entries, untracked gaps and running clocks. Stop holds entries on this Mac by
+  default. You can fill or dismiss gaps, restore idle time and review the day at 17:30. The day chart
+  zooms to your hours. Dashed areas have no recorded time; click one to add some.
+- **Unsent** lists everything still on this Mac, from every day. Use the pencil to edit an entry and the
+  paper plane to send it. You always see the full list before anything goes to Moxie, and an entry with a
+  problem never blocks the others.
+- **Pauses don’t count.** An entry from Moxie counts the time Moxie recorded, not its full start-to-end span. Moxie
+  doesn’t say when a pause happened, so other work fills the pauses first, and unsent time for the same client counts
+  as the same work.
 - **Resolve shared time** before sending. Time tracked counts each second once, while Timer total sums
   all tasks. Assign the overlap to one task, split it, or bill neither. You can undo a split before sending.
 - **Settings → Timers & billing** lets you set client rates and project overrides. Estimates stay local
   and separate by currency. Check the preview and confirm the entries you want sent. This creates time
   records only. Invoicing and payment happen separately.
 - **Live sync** mirrors one eligible clock when connected. Other clocks keep running locally. A stop
-  records the work locally before releasing the linked live timer. If a save is uncertain, check Moxie
-  and use **Verify** in Review before trying again.
+  records the work locally before releasing the linked live timer. If a save is uncertain, the widget reads
+  Moxie to look for a copy. When it can’t tell, the entry is marked **May be in Moxie** and only goes out
+  if you choose **Send anyway**.
 - **Edit as you go:** ±5/±15 minute nudges, and type a start time or a duration (`45m`, `1.5h`, `1:30`).
-- **Client → project → task → ticket** pickers load live from Moxie, with search and a Billable switch.
-- **Recent, week by week:** step back through past weeks with the arrows. The totals, the chart (focused part
-  highlighted) and the entry list all follow the week you're viewing; click a day in the chart to list only that day.
-  Click an entry for all its details: times, project, task, notes, billable, whether it was sent, and its Moxie ID.
+- **Change the assignment** by choosing a client and project task, a ticket or standalone work.
+  Choose **Whole timer** to move the entire session, or **From now** to preserve the earlier intervals under
+  their original assignment. Notes and the next step stay with the work. **Undo assignment** restores the prior choice.
+- **History, week by week:** charts on the left, entries on the right. Step back through past weeks with the arrows.
+  Hours per day are set against the week before, clients against their own last week, and a strip shows the hours you
+  usually work. Click a day or a client to list only that. Click an entry for all its details: times, project, task, notes, billable, whether it was sent, and its Moxie ID.
 - **Missing time** appears after one active minute during work hours. At five minutes, choose the suggested start, now or skip.
 - **Idle detection** asks about time away on the widget, even when collapsed. Choose **Keep**, **Discard**
   or **Discard & pause**. With several timers, choose which ones to correct. Change the five-minute
@@ -112,6 +160,13 @@ More detail:
 
 <img src="docs/images/workspace/insights.png" alt="Insights with shared time flagged for review" width="48%">
 <img src="docs/images/workspace/history.png" alt="Weekly history and daily entries" width="48%">
+
+**The coach** sits on top with one tip at a time and a button that does it: start an overdue task, send held time, protect
+your best hours or open unbilled work. Set it up in **Pets → Coach**: topics (planning, focus, billing, follow-ups,
+balance), how it talks, your goal and your weekly hours. Tips come from the figures on this Mac and need no AI. With an
+AI engine on, it also writes one tip a day when you open Insights. The AI gets your hours, your goal and stand-ins such
+as “Client A” and “Task 1”. Real names are sent only if you turn on **Share client and task names**. **One tip a day in
+the bar** is optional.
 
 A calm look back that counts what went right. Switch between **week**, **month** and **year**, and go back with the
 arrows.
@@ -146,8 +201,11 @@ The main totals use this Mac’s timers. The separate Moxie breakdown checks inv
    **General review** selected. Choose the reminder lead time and hour. Start either timer in **Tasks**
    or **Reports**. Tick a step when completed. Completion never adds time and logged hours never mark
    a step done. The checklist resets each cycle. Allow notifications in macOS for reminders outside the widget.
-5. To change one report, open **Projects in this report → Only selected**. Choose the projects, then
-   **Check time** or **Generate PDF**. **Restore default** brings back the agreement's selection.
+5. Pick a period to see its hours, days worked, projects and entries before you make a PDF. To change one
+   report, open **Projects in this report → Only selected** and choose the projects. The overview updates,
+   then use **Generate PDF**. Use the pencil on an entry to correct its project, notes or billable setting in Moxie.
+   Entries on an invoice are locked. Moxie links an entry to a project or a ticket, not both, so choosing a project
+   replaces the ticket link and keeps the ticket’s name in the notes. **Restore default** brings back the agreement's selection.
    Only included work appears in totals, charts and activity notes. Reports use closed entries for the exact
    client across all users, including non-billable time. Open work stays separate. Review notes before sharing.
    **Report history** lists generated files, project selections and delivery outcomes.
@@ -185,23 +243,30 @@ run `MOXIE_TEST_PDF=1 bash scripts/test.sh`.
 
 Open **Pets** or **Settings → Companions** to choose Pip, Bud, Luna, Mochi, Zig, Boo or Byte.
 Choose **Classic** to see your unlocked classic pets. Both screens share your selection, nickname and
-accessories. The optional daily quest gives 20 XP once a day for a reviewed timesheet, a
-focus block or a break. You can hide the pet and keep tracking.
+accessories. The pet stays in view on the left while you change things, and shows or says each change at once. You can
+hide the pet and keep tracking.
 
-- **Mood, levels and a wardrobe:** XP (about 1 per focused minute, plus bonuses) unlocks a sparkle, bow, sprout,
-  beanie, scarf, crown and halo. Click the pet for its mood, level and today's stats.
+- **Quests:** pick today’s main quest (20 XP): review your time, finish a focus block, take a planned break, finish two
+  tasks, send your time or come back after drifting. The others give 10 XP as a bonus. Do the main quest on as many days as
+  you work in a week (five at most) to open a chest with 60 XP.
+
+- **Mood, levels and a wardrobe:** XP (about 1 per focused minute, plus bonuses) unlocks more to wear.
+  **Wardrobe** shows every item, and you can try on the locked ones.
 - **Skills: who the pet is and how it reacts.** Pick a **persona** (Coach, Hype friend, Calm mentor, Drill sergeant,
   Dry sarcastic, Italian nonna, Quiet, or your own), or let **Surprise me** pick a different one each day. Add
   **situation rules** that change its lines when something is true: morning start, late night, Monday morning or
   Friday afternoon, task due today, 90+ minutes without a break, a rough patch of drifts, a great run, or a long time
   away. Up to two rules apply at once, in the order you set. Settings → Companions → **Manage skills…** opens the editor,
   with example lines per moment (with `{task}`, `{app}`, `{level}`, `{streak}`) and a preview that writes sample lines.
+  **Pets → Skills** shows which of the 12 moments each skill has lines for. **Fill** writes the empty ones from built-in
+  lines and leaves yours alone. A situation rule speaks only in the moments it’s switched on for.
   Skills are Markdown files in `~/Library/Application Support/MoxieTimer/Skills`, so you can edit and share them.
 - **Fresh lines every day:** with AI on, the pet rewrites 8 lines per moment for your persona and 4 for each situation
   rule once a day (and soon after you edit a skill), trying the "Write with" engine first (Claude Code CLI by
-  default). Lines stay instant and work offline. Big moments also get a line written on the spot from the time of day,
-  today's progress, the task's due date and what the pet said recently. It never repeats a line on the same day while
-  it has others to say.
+  default). A prepared line is used only while its context still fits. Displayed words stay fixed.
+- **Pets → Personality** says a line as soon as you change the persona, mood, voice, volume or speed. Pick a moment
+  under **What it says when…** to hear how it reacts. Hand-written check-ins, returns, focus endings and reviews also work offline.
+  Open **Recent messages on this Mac** to favourite or retire a line.
 
 <p align="center"><img src="Support/pets-preview.png" width="640" alt="Pets and their moods"></p>
 
@@ -214,7 +279,8 @@ Balanced includes spoken check-ins and allows up to three spoken prompts per rol
 12 minutes apart across all timers. If a check-in comes sooner, the card still appears. Only playback
 counts toward the limit. Chatty allows up to six spoken prompts per hour, at least six minutes apart.
 Use the waveform to mute until tomorrow or for 30 minutes. Calls and breaks suppress automatic speech.
-Personal names are off by default. Preview, favourite, retire or write phrases for each moment.
+Personal names are off by default. **Greetings and reactions** can speak independently of names and quest
+celebrations. Text only keeps the personality. Preview, favourite, retire or write phrases for each moment.
 See the [phrase bank and timing rules](docs/design/moxie-timer/Voice.md).
 
 | Voice | Runs on | Good at | Memory while loaded |
@@ -231,6 +297,9 @@ See the [phrase bank and timing rules](docs/design/moxie-timer/Voice.md).
 - **Slow voices still feel instant:** the pet writes and voices its next line for each moment in the background.
 - **Copy a voice:** give Kokoro, VoxCPM2 or VibeVoice 5–30 seconds of one person speaking (any audio file, Voice
   Memos too). Only use a voice you have permission to copy.
+- **Music makes room:** Spotify, Apple Music, YouTube in any browser and every other app go down to 20% while the pet
+  talks, and come back as they were when it’s done. Choose the level, or turn it off, under **Settings → Voice &
+  phrases**. It needs no permission, doesn’t touch any app’s volume slider, and never turns down a call.
 - **Voice tags** in square brackets: an emotion at the start (`[joyful]`, `[stern]`…), a sound anywhere (`[laugh]`,
   `[sigh]`, `[pause]`…) and `[stress: word]`. The bubble hides them, and **Try a line** shows only the tags the
   selected voice understands.

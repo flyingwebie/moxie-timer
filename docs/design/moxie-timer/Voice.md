@@ -1,6 +1,20 @@
 # What Pip says and when
 
-**44 built-in lines.** Spoken prompts are optional. A person already using a muted or text-only pet keeps that choice. With speech enabled, start on Balanced. No audio is included in this design.
+**44 original lines plus persona-specific alternatives.** Spoken prompts are optional. A person already using a muted or text-only pet keeps that choice. With speech enabled, start on Balanced. No audio is included in this design.
+
+## Personality and privacy
+
+Open **Pets → Personality** to try a moment. The current persona and up to two situation rules apply to
+the text even during quiet hours. **Text only** keeps visual messages. Quiet as a persona leaves the
+pet silent, while the Quiet frequency limits how often it can speak. Necessary timer decisions still work.
+
+![Luna trying a dry check-in](../../images/recovery/pets.png)
+
+**Greetings and reactions** controls speech for everyday encouragement separately from **Quest complete**.
+Turning off names keeps the character and withholds automatic personal context. Use placeholders in
+custom lines and skills. Literal text you put in the skill can be included in optional AI requests.
+Existing Markdown files stay in place. The editor supports additional examples for missed starts,
+changes, check-ins, reviews and wins. Recent messages stay in memory for the current launch.
 
 ## Frequency
 
@@ -9,7 +23,7 @@
 | Text only | 0 | — | Silent cards with the same actions |
 | Quiet | 1 | 30 min | Missing time or a requested daily review |
 | Balanced | 3 | 12 min | Missing time, task changes, check-ins, focus endings and reviews |
-| Chatty | 6 | 6 min | Also enables returns and celebrations |
+| Chatty | 6 | 6 min | Also enables returns, celebrations, greetings and reactions |
 | Custom | 0–8 | 5–60 min | Choose events, limits and quiet hours independently |
 
 These limits apply across all timers and count a line once playback starts. A quiet hour with no useful prompt stays quiet. Turning **Pet prompts** off hides optional bubbles and speech. Billing conflicts and save failures remain visible. The waveform in the widget offers **Mute for 30 minutes**, **Mute until tomorrow** and **Voice settings**.
