@@ -143,20 +143,20 @@ struct LiveTimerSettingsSection: View {
                     .background(Capsule().fill(Theme.navy.opacity(0.1)))
             }
             Text(live.isConnected
-                 ? "Connected through Moxie MCP. The widget's timer runs as your timer in Moxie, so the web app, your phone and AI assistants see the same clock."
-                 : "Sign in with Moxie (opens your browser) to run the widget's timer as your real Moxie timer. Needs a Pro or Teams workspace with MCP turned on.")
+                 ? "Connected through Moxie MCP. Timers run only on this Mac unless you turn on the option below. Then one also runs as your timer in Moxie, so the web app, your phone and AI assistants see the same clock."
+                 : "Sign in with Moxie (opens your browser) for tickets, sent entries and reports. Timers stay on this Mac unless you choose to run them in Moxie too. Needs a Pro or Teams workspace with MCP turned on.")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
 
             if live.isConnected {
-                Toggle("Use Moxie's live timer", isOn: $live.enabled)
+                Toggle("Also run my timer in Moxie", isOn: $live.enabled)
                     .toggleStyle(.switch)
                     .tint(Theme.navy)
                     .controlSize(.small)
                     .font(.system(size: 12))
                 HStack(spacing: 8) {
-                    Label(live.lastSync.map { "In sync · \($0.formatted(date: .omitted, time: .shortened))" } ?? "Connected",
+                    Label((live.enabled ? live.lastSync : nil).map { "In sync · \($0.formatted(date: .omitted, time: .shortened))" } ?? "Connected",
                           systemImage: "checkmark.circle.fill")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Theme.running)

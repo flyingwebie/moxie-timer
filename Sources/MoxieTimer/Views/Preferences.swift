@@ -117,7 +117,7 @@ struct SettingsView: View {
                             settings.startChoice = .ask
                             settings.holdForReview = true
                             settings.reviewMinutes = 1050
-                            live.enabled = true
+                            live.enabled = false
                         }.buttonStyle(ChipButtonStyle())
                     }
                 }
@@ -170,7 +170,7 @@ struct SettingsView: View {
                 }.frame(width: 175)
             }
             Divider()
-            setting("Mirror one timer in Moxie", live.isConnected ? "Other timers run on this Mac." : "Connect your account to enable live sync.") {
+            setting("Also run my timer in Moxie", !live.isConnected ? "Connect your account to use this." : live.enabled ? "One timer runs in both places. Others stay on this Mac." : "Off: timers run only on this Mac.") {
                 Toggle("Mirror", isOn: $live.enabled).labelsHidden().toggleStyle(.switch)
             }
             Divider()

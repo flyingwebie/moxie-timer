@@ -252,7 +252,7 @@ final class TimerStore {
             clocks.append(item)
             selectedID = item.id
             saved.removeAll { $0 == draft }
-            if !item.draft.needsAssignmentReview, mirrorID == nil, !previous.contains(where: { $0.session.isRunning }), item.draft.client != nil { mirror(item.id) }
+            if live?.enabled == true, !item.draft.needsAssignmentReview, mirrorID == nil, !previous.contains(where: { $0.session.isRunning }), item.draft.client != nil { mirror(item.id) }
         }
         lastError = nil
         changed()

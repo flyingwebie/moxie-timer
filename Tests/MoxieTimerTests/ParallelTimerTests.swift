@@ -289,6 +289,48 @@ extension ParallelTimerTests {
         return (timer, live, history)
     }
 
+    func testLocalTimerNeverTouchesMoxieUnlessTurnedOn() async throws {
+        UserDefaults.standard.removeObject(forKey: "mcpLiveTimer")  // a fresh install
+        let remote = FakeMirror()
+        remote.current = remote.remote("elsewhere")
+        let (timer, live, history) = linked(remote)
+        XCTAssertFalse(live.enabled)
+        XCTAssertTrue(live.isActive, "Tickets and sent entries still work")
+        live.poll()
+        await live.waitForQueue()
+        XCTAssertNil(timer.mirrorID)
+        XCTAssertNil(live.pendingRemote)
+        XCTAssertNil(live.lastSync, "Nothing was asked of Moxie")
+        let result = await timer.stopAndSave()
+        XCTAssertEqual(result, .held)
+        XCTAssertTrue(remote.calls.isEmpty)
+        XCTAssertTrue(timer.recovery.isEmpty)
+        XCTAssertNil(history.pending.first?.needsVerification)
+    }
+
+    func testOneTimerCanBeMirroredByHandWithTheSettingOff() async throws {
+        UserDefaults.standard.removeObject(forKey: "mcpLiveTimer")
+        let remote = FakeMirror()
+        let (timer, live, _) = linked(remote)
+        timer.mirror(try XCTUnwrap(timer.selectedID))
+        await live.waitForQueue()
+        XCTAssertEqual(remote.calls, ["start"])
+        let result = await timer.stopAndSave()
+        XCTAssertEqual(result, .held)
+        XCTAssertEqual(remote.calls, ["start", "discard"])
+    }
+
+    func testTurningTheSettingOffStillReleasesTheLinkedTimer() async throws {
+        let remote = FakeMirror()
+        let (timer, live, _) = linked(remote)
+        await live.waitForQueue()
+        live.enabled = false
+        let result = await timer.stopAndSave()
+        XCTAssertEqual(result, .held)
+        XCTAssertNil(remote.current)
+        XCTAssertTrue(timer.recovery.isEmpty)
+    }
+
     func testOfflineStandaloneTimeWaitsForMCPAndMatchesAnExistingSave() async throws {
         let history = HistoryStore()
         let settings = makeSettings(holdForReview: false, configured: false)

@@ -52,6 +52,8 @@ class MoxieTestCase: XCTestCase {
         super.setUp()
         clearDefaults()
         clearSupportFiles()
+        // Live timers are off by default. Most connected tests cover mirroring, so opt in here.
+        UserDefaults.standard.set(true, forKey: "mcpLiveTimer")
     }
 
     override func tearDown() {
