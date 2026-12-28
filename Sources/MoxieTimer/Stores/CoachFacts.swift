@@ -35,7 +35,9 @@ extension CoachFacts {
         var byHour = [TimeInterval](repeating: 0, count: 24)
         for (moment, seconds) in Billing.worked(recent, by: .hour) { byHour[calendar.component(.hour, from: moment)] += seconds }
         facts.evening = byHour[20...].reduce(0, +) + byHour[..<5].reduce(0, +)
-        if let best = (0..<23).max(by: { byHour[$0] + byHour[$0 + 1] < byHour[$1] + byHour[$1 + 1] }), byHour[best] > 0 { facts.bestHour = best }
+        // Typed steps: Xcode 26, which builds the releases, can't type-check this as one expression.
+        let pairs: [TimeInterval] = (0..<23).map { (hour: Int) -> TimeInterval in byHour[hour] + byHour[hour + 1] }
+        if let best = pairs.indices.max(by: { pairs[$0] < pairs[$1] }), byHour[best] > 0 { facts.bestHour = best }
         var day = from
         while day <= now {
             facts.focus += stats.day(day).focusSeconds

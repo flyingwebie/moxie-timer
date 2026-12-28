@@ -386,9 +386,14 @@ final class TaskInbox {
     }
 
     static func ranked(_ tasks: [MoxieTask], now: Date, flagged: (MoxieTask) -> Bool = { _ in false }) -> [MoxieTask] {
-        tasks.map { ($0, score($0, now: now, flagged: flagged($0))) }
-            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.name < $1.0.name }
-            .map(\.0)
+        let scored: [(task: MoxieTask, score: Double)] = tasks.map { task in
+            (task: task, score: score(task, now: now, flagged: flagged(task)))
+        }
+        let sorted = scored.sorted { a, b in
+            if a.score != b.score { return a.score > b.score }
+            return a.task.name < b.task.name
+        }
+        return sorted.map(\.task)
     }
 
     private static func parseTimestamp(_ text: String) -> Date? {
