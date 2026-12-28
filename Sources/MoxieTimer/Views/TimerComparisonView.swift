@@ -70,7 +70,7 @@ struct TimerComparisonView: View {
                     Spacer()
                     Button(refreshing ? "Checking…" : "Check again") {
                         refreshing = true
-                        live.poll()
+                        live.poll(force: true)
                         Task { await live.waitForQueue(); refreshing = false }
                     }.disabled(!live.isActive || refreshing || live.checking)
                     Link("Open Moxie", destination: URL(string: "https://create.withmoxie.com/")!)

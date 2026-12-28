@@ -28,8 +28,16 @@ final class MoxieLiveTimer {
     /// Short status for Settings ("Live timer in sync · 13:05").
     private(set) var lastSync: Date?
 
+    /// Off unless the user turns it on: new timers stay on this Mac. Only governs starting and offering live
+    /// timers; a timer already linked to Moxie is still followed and released properly.
     var enabled: Bool {
-        didSet { UserDefaults.standard.set(enabled, forKey: "mcpLiveTimer") }
+        didSet {
+            UserDefaults.standard.set(enabled, forKey: "mcpLiveTimer")
+            if !enabled {
+                generation += 1  // a poll already in flight must not bring the offer back
+                pendingRemote = nil
+            }
+        }
     }
 
     /// Whether Moxie's timer is currently running for our session (as far as we know).
@@ -74,7 +82,8 @@ final class MoxieLiveTimer {
     }
 
 
-    var isActive: Bool { isConnected && enabled }
+    /// Moxie can be reached (tickets, entries, stop recovery). Says nothing about live timers; see `enabled`.
+    var isActive: Bool { isConnected }
 
     @ObservationIgnored private let auth: MCPAuth
     /// Shared MCP client; other features (tickets, entries, dashboard) call Moxie through it.
@@ -100,7 +109,7 @@ final class MoxieLiveTimer {
         auth = MCPAuth(skipKeychainForTesting: skipKeychainForTesting)
         isConnected = service != nil || auth.isSignedIn
         hasAccountAccess = service != nil || auth.canReadAccount
-        enabled = UserDefaults.standard.object(forKey: "mcpLiveTimer") as? Bool ?? true
+        enabled = UserDefaults.standard.object(forKey: "mcpLiveTimer") as? Bool ?? false
         remoteActive = UserDefaults.standard.bool(forKey: "mcpRemoteActive")
         let poller = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
@@ -379,8 +388,11 @@ final class MoxieLiveTimer {
 
     // MARK: Picking up changes made elsewhere
 
-    func poll() {
-        guard isActive, !isStopping, let timer, timer.stoppingID == nil else { return }
+    /// With live timers off there is nothing to ask Moxie, unless a linked timer, an unconfirmed stop or an offer
+    /// is still open. `force` is for the user's own "Check again".
+    func poll(force: Bool = false) {
+        guard isActive, !isStopping, let timer, timer.stoppingID == nil,
+              force || enabled || timer.mirrorID != nil || pendingRemote != nil || !timer.recovery.isEmpty else { return }
         let asked = generation
         let account = timer.accountKey
         enqueue {

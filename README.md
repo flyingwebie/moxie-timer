@@ -138,7 +138,9 @@ More detail:
 - **Settings → Timers & billing** lets you set client rates and project overrides. Estimates stay local
   and separate by currency. Check the preview and confirm the entries you want sent. This creates time
   records only. Invoicing and payment happen separately.
-- **Live sync** mirrors one eligible clock when connected. Other clocks keep running locally. A stop
+- **Timers run only on this Mac** by default, even when Moxie is connected. Turn on **Settings → Timers & billing →
+  Also run my timer in Moxie** to mirror one eligible clock and to be offered timers started elsewhere. You can also
+  choose **Mirror in Moxie** from a single timer’s menu. Other clocks keep running locally. A mirrored stop
   records the work locally before releasing the linked live timer. If a save is uncertain, the widget reads
   Moxie to look for a copy. When it can’t tell, the entry is marked **May be in Moxie** and only goes out
   if you choose **Send anyway**.
@@ -184,7 +186,7 @@ The expanded widget keeps the same size as you switch tabs. Use the gear in the 
 review weekly entries. **Pets** and the voice controls stay in the bottom bar.
 Insights counts each second of tracked and billable time once, including running timers. Project rows
 show effort on each task. Check shared billable intervals in Today before estimating fees.
-The main totals use this Mac’s timers. The separate Moxie breakdown checks invoice links when live sync is active.
+The main totals use this Mac’s timers. The separate Moxie breakdown checks invoice links when Moxie is connected.
 
 ## Client reports and SLA maintenance
 
