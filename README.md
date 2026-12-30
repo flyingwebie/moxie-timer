@@ -134,7 +134,8 @@ More detail:
   doesn’t say when a pause happened, so other work fills the pauses first, and unsent time for the same client counts
   as the same work.
 - **Resolve shared time** before sending. Time tracked counts each second once, while Timer total sums
-  all tasks. Assign the overlap to one task, split it, or bill neither. You can undo a split before sending.
+  all tasks. Assign the overlap to one task, split it, bill neither, or bill both in full. You can undo
+  the choice before sending. If you make an entry longer later, the new shared time needs its own decision.
 - **Settings → Timers & billing** lets you set client rates and project overrides. Estimates stay local
   and separate by currency. Check the preview and confirm the entries you want sent. This creates time
   records only. Invoicing and payment happen separately.

@@ -435,8 +435,23 @@ final class TimerStore {
 
     func overlaps(_ item: LoggedEntry, excluding clock: UUID? = nil) -> Bool {
         guard item.isBillable else { return false }
-        let others = history.entries + openEntries(at: .now, excluding: clock)
-        return others.contains { $0.id != item.id && $0.isBillable && $0.start < item.end && item.start < $0.end }
+        return (history.entries + openEntries(at: .now, excluding: clock)).contains { Billing.clash(item, $0) }
+    }
+
+    /// The same check against what Moxie holds now, at the times Moxie has. A row sent from here keeps its local ID,
+    /// so choosing to bill both in full still counts after the first one is sent.
+    private func overlaps(_ item: LoggedEntry, remote: [MoxieRemoteEntry]) -> Bool {
+        remote.contains { row in
+            guard item.isBillable, row.isBillable, let start = row.start else { return false }
+            let end = row.end ?? start.addingTimeInterval(row.duration)
+            guard item.start < end && start < item.end else { return false }
+            guard var saved = row.logged else { return true }
+            if let local = history.entries.first(where: { $0.moxieId == row.id }) {
+                saved.id = local.id
+                saved.billedWith = local.billedWith
+            }
+            return Billing.clash(item, saved)
+        }
     }
 
     enum StopResult: Equatable { case held, sent, unconfirmed, failed }
@@ -588,11 +603,7 @@ final class TimerStore {
                 notice = "Matched an existing entry in Moxie."
                 return linked
             }
-            if entry.isBillable && recent.contains(where: { row in
-                guard row.isBillable, let start = row.start else { return false }
-                let end = row.end ?? start.addingTimeInterval(row.duration)
-                return entry.start < end && start < entry.end
-            }) { throw LogError.conflict }
+            if overlaps(entry, remote: recent) { throw LogError.conflict }
             if entry.maybeSent, !confirmed, let copy = Self.sameClient(entry, in: recent) {
                 throw LogError.possibleCopy(Self.describe(copy))
             }

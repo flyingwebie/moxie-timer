@@ -161,6 +161,17 @@ enum Billing {
         var id: String { "\(span.start)-\(span.end)-" + entries.map(\.id).joined(separator: "|") }
         var locked: Bool { entries.contains { !$0.editable } }
         var seconds: Int { Int(span.duration) }
+        private var pairs: [(LoggedEntry, LoggedEntry)] {
+            entries.indices.flatMap { i in entries[(i + 1)...].map { (entries[i], $0) } }
+        }
+        /// Time already in Moxie twice is done. Anything held needs a decision for each entry it shares time with.
+        var needsReview: Bool {
+            pairs.contains { ($0.isPending || $1.isPending) && !Billing.approved($0, $1, over: span) }
+        }
+        /// Entries billed in full here even though they share this time.
+        var billedInFull: Set<String> {
+            Set(pairs.filter { Billing.approved($0, $1, over: span) }.flatMap { [$0.id, $1.id] })
+        }
 
         /// Partition the shared interval in a deterministic order. Remaining
         /// seconds stay on the Mac as non-billable time. Never modify a sent row.
@@ -195,9 +206,31 @@ enum Billing {
         }
     }
 
+    /// True when you chose to bill both entries in full for all of `span`.
+    static func approved(_ a: LoggedEntry, _ b: LoggedEntry, over span: DateInterval) -> Bool {
+        union((a.billedWith?[b.id] ?? []) + (b.billedWith?[a.id] ?? [])).contains { $0.start <= span.start && $0.end >= span.end }
+    }
+
+    /// Billable time shared with `other` that you haven't agreed to bill twice.
+    static func clash(_ entry: LoggedEntry, _ other: LoggedEntry) -> Bool {
+        guard entry.id != other.id, entry.isBillable, other.isBillable,
+              let span = entry.interval.intersection(with: other.interval), span.duration > 0 else { return false }
+        return !approved(entry, other, over: span)
+    }
+
+    /// Billable time, counting shared time once unless you chose to bill it in full on each entry.
+    static func billable(_ entries: [LoggedEntry], in window: DateInterval) -> TimeInterval {
+        let rows = entries.filter(\.isBillable).compactMap { $0.clipped(to: window) }
+        let extra = shared(rows.filter { !$0.hasPauses }).reduce(0) { $0 + $1.span.duration * Double(max(0, $1.billedInFull.count - 1)) }
+        return tracked(rows) + extra
+    }
+
+    /// Shared billable time that still needs a decision.
+    static func conflicts(_ input: [LoggedEntry]) -> [Conflict] { shared(input).filter(\.needsReview) }
+
     /// The active set changes only at a start or end. Half-open intervals mean
     /// adjacent entries are safe and triple overlaps are resolved exactly once.
-    static func conflicts(_ input: [LoggedEntry]) -> [Conflict] {
+    static func shared(_ input: [LoggedEntry]) -> [Conflict] {
         let entries = input.filter { $0.isBillable && $0.duration > 0 }
         let starts = Dictionary(grouping: entries, by: \.start)
         let ends = Dictionary(grouping: entries, by: \.end)
@@ -207,7 +240,7 @@ enum Billing {
         for (start, end) in zip(edges, edges.dropFirst()) {
             for item in ends[start] ?? [] { active[item.id] = nil }
             for item in starts[start] ?? [] { active[item.id] = item }
-            if active.count > 1, active.values.contains(where: \.isPending) {
+            if active.count > 1 {
                 let ordered = active.values.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
                 conflicts.append(Conflict(span: DateInterval(start: start, end: end), entries: ordered))
             }

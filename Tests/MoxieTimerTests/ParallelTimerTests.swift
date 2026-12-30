@@ -498,6 +498,79 @@ extension ParallelTimerTests {
         catch LogError.conflict { }
         XCTAssertEqual(history.pending, [item])
     }
+
+    func testBillingBothInFullKeepsTimesAndSurvivesRelaunch() throws {
+        let rows = [row("A",0,120), row("B",60,180), row("C",90,150)]
+        HistoryStore().replace([], with: rows)
+        var history = HistoryStore()
+        while let problem = Billing.conflicts(history.entries).first { XCTAssertTrue(history.billInFull(problem)) }
+        history = HistoryStore()
+        XCTAssertTrue(Billing.conflicts(history.entries).isEmpty)
+        XCTAssertEqual(history.entries.map(\.interval), rows.reversed().sorted { $0.start > $1.start }.map(\.interval))
+        let window = DateInterval(start: at(0), end: at(180))
+        XCTAssertEqual(Billing.tracked(history.entries, in: window), 180)
+        XCTAssertEqual(Billing.billable(history.entries, in: window), 300)
+        history.undoBillInFull(try XCTUnwrap(history.entries.first { $0.id == "C" }))
+        XCTAssertEqual(Billing.conflicts(history.entries).map(\.seconds), [30,30], "A and B stay settled where C isn't involved")
+    }
+
+    func testMakingAnEntryLongerAsksAgain() throws {
+        let history = HistoryStore()
+        let timer = TimerStore(settings: makeSettings(), history: history)
+        history.replace([], with: [row("A",0,120), row("B",60,180)])
+        XCTAssertTrue(history.billInFull(try XCTUnwrap(Billing.conflicts(history.entries).first)))
+        var longer = try XCTUnwrap(history.entries.first { $0.id == "A" })
+        XCTAssertFalse(timer.overlaps(longer))
+        longer.end = at(150)
+        history.update(longer)
+        XCTAssertTrue(timer.overlaps(longer))
+        XCTAssertFalse(Billing.conflicts(history.entries).isEmpty)
+    }
+
+    func testBothInFullCanBeSentOneAfterTheOther() async throws {
+        let remote = FakeMirror()
+        let history = HistoryStore()
+        let timer = TimerStore(settings: makeSettings(configured: true), history: history)
+        let live = MoxieLiveTimer(skipKeychainForTesting: true, service: remote)
+        timer.live = live
+        live.timer = timer
+        func moxie(_ id: String, _ client: String, _ from: Int, _ to: Int) throws -> MoxieRemoteEntry {
+            let json = #"{"id":"\#(id)","clientId":"\#(client)","billable":true,"timerStart":"\#(at(from).formatted(.iso8601))","timerEnd":"\#(at(to).formatted(.iso8601))"}"#
+            return try JSONDecoder().decode(MoxieRemoteEntry.self, from: Data(json.utf8))
+        }
+        var second = row("B",60,180)
+        second.draft = makeTask(id: "personal", name: "B").timerDraft
+        second.draft.isBillable = true
+        history.replace([], with: [row("A",0,120), second])
+        XCTAssertTrue(history.billInFull(try XCTUnwrap(Billing.conflicts(history.entries).first)))
+        var first = try XCTUnwrap(history.entries.first { $0.id == "A" })
+        first.pending = nil
+        first.moxieId = "sent"
+        history.update(first)
+        let held = try XCTUnwrap(history.pending.first)
+        remote.entries = [try moxie("sent", "A", 0, 120), try moxie("other", "C", 100, 110)]
+        do { _ = try await timer.send(held); XCTFail("An overlap you haven't seen must still stop the send") }
+        catch LogError.conflict { }
+        remote.entries = [try moxie("sent", "A", 0, 150)]
+        do { _ = try await timer.send(held); XCTFail("Moxie's copy got longer") }
+        catch LogError.conflict { }
+        remote.entries = [try moxie("sent", "A", 0, 120)]
+        _ = try await timer.send(held)
+        XCTAssertTrue(history.pending.isEmpty)
+    }
+
+    func testHeldTimeCanBeBilledInFullNextToTimeAlreadyInMoxie() throws {
+        let history = HistoryStore()
+        var sent = row("A",0,120)
+        sent.pending = nil
+        sent.moxieId = "sent"
+        history.replace([], with: [sent, row("B",60,180)])
+        let problem = try XCTUnwrap(Billing.conflicts(history.entries).first)
+        XCTAssertTrue(problem.locked)
+        XCTAssertTrue(history.billInFull(problem))
+        XCTAssertTrue(Billing.conflicts(history.entries).isEmpty)
+        XCTAssertTrue(history.entries.contains(sent), "Time in Moxie is never changed")
+    }
 }
 
 extension ParallelTimerTests {

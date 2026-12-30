@@ -12,6 +12,8 @@ struct ReviewDay {
     /// What Moxie reports for this period, used to point out time it may already have.
     let remote: [MoxieRemoteEntry]
     private let disputed: Set<String>
+    /// Entries billed in full although they share time with another one.
+    let billedInFull: Set<String>
 
     var held: [LoggedEntry] { entries.filter(\.isPending) }
     /// Held time that can go to Moxie as it is. One entry with a problem never blocks the others.
@@ -38,7 +40,7 @@ struct ReviewDay {
             case .unconfirmedStop: "Moxie hasn’t confirmed this timer stopped. Compare timers first."
             case .duration: "This entry is under a second. Edit the time first."
             case .links: "The client and task don’t match. Edit the entry first."
-            case .overlap: "This overlaps other billable time. Fix the overlap first."
+            case .overlap: "This overlaps other billable time. Split it or bill both in full first."
             case .client: "Moxie needs a client. Edit the entry first."
             case .connection: "Connect Moxie MCP to send standalone time."
             }
@@ -78,7 +80,9 @@ struct ReviewDay {
         let last = visible.map(\.end).max() ?? window.end
         let nearby = (all + active).filter { $0.end > first && $0.start < last }
         let ids = Set(visible.map(\.id))
-        conflicts = Billing.conflicts(nearby).filter { conflict in conflict.entries.contains { ids.contains($0.id) } }
+        let shared = Billing.shared(nearby)
+        billedInFull = Set(shared.flatMap(\.billedInFull))
+        conflicts = shared.filter(\.needsReview).filter { conflict in conflict.entries.contains { ids.contains($0.id) } }
         disputed = Set(conflicts.flatMap { $0.entries.map(\.id) })
         gaps = unsent ? [] : Self.gaps(local + active, on: date, settings: settings, now: now)
         originals = Billing.originals(local + open)
@@ -250,7 +254,8 @@ struct ReviewView: View {
         let rows = data.entries + data.open
         return HStack(spacing: 18) {
             metric("Time tracked", Billing.tracked(rows, in: data.day))
-            metric("Billable", Billing.tracked(rows.filter(\.isBillable), in: data.day))
+            metric("Billable", Billing.billable(rows, in: data.day))
+                .help("Shared time counts once, unless you chose to bill it in full on each entry.")
             metric("Timer total", rows.reduce(0) { $0 + ($1.clipped(to: data.day)?.duration ?? 0) })
                 .help("All entries added up. It’s higher than time tracked when timers ran together.")
             Spacer()
@@ -418,6 +423,12 @@ struct ReviewView: View {
                 history.update(copy)
             }
             if let conflict { Button("Fix overlap…") { preview = nil; fixing = true; selectedConflict = conflict.id } }
+            if data.billedInFull.contains(item.id) {
+                Button("Undo billing in full") {
+                    history.undoBillInFull(item)
+                    result = "The overlap needs a decision again."
+                }
+            }
             if item.allocation == nil, let removed = item.excludedIdle {
                 Button("Restore \(DurationFormat.short(removed.reduce(0) { $0 + $1.duration })) of idle time") { history.restoreIdle(item) }
             }
@@ -481,9 +492,10 @@ struct ReviewView: View {
             Spacer()
         } else {
             AllocationPanel(problem: problem, entries: data.entries, count: data.conflicts.count) { parts in
-                if history.applyAllocation(old: problem.entries.filter(\.editable), parts: parts) {
+                let saved = parts.map { history.applyAllocation(old: problem.entries.filter(\.editable), parts: $0) } ?? history.billInFull(problem)
+                if saved {
                     selectedConflict = nil
-                    result = "Saved on this Mac."
+                    result = "Overlap settled on this Mac. Nothing is sent until you send it."
                     didResolve = true
                 }
             }.id(problem.id)
@@ -561,6 +573,10 @@ struct ReviewView: View {
                                 Text(item.start.formatted(.dateTime.weekday().day().month()) + " · " + short(item.interval)).font(.caption).foregroundStyle(Theme.muted)
                                 Text(DurationFormat.clock(item.duration) + (item.isBillable ? " · Billable" : " · Non-billable")).font(.caption.bold())
                                     .foregroundStyle(item.isBillable ? Theme.navy : Theme.mint).monospacedDigit()
+                                if blocker == nil && data.billedInFull.contains(item.id) {
+                                    Text("Includes shared time that’s billed in full on another entry too.").font(.caption).foregroundStyle(Theme.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                                 if let warning = blocker?.advice ?? note(item, data: data) {
                                     Text(warning).font(.caption).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true)
                                 }
@@ -606,14 +622,23 @@ struct ReviewView: View {
     private func move(_ step: Int) { ui.reviewDate = Calendar.current.date(byAdding: .day, value: step, to: ui.reviewDate) ?? .now }
 }
 
-private struct AllocationPanel: View {
+struct AllocationPanel: View {
     let problem: Billing.Conflict
     let entries: [LoggedEntry]
     let count: Int
-    let apply: ([LoggedEntry]) -> Void
+    /// The new pieces, or nil to bill every entry in full.
+    let apply: ([LoggedEntry]?) -> Void
     @Environment(AppSettings.self) private var settings
     @State private var shares: [String: String] = [:]
-    @State private var selection = "split"
+    @State var selection = "split"
+
+    private var full: Bool { selection == "full" }
+    private var fullLabel: String { problem.entries.count == 2 ? "Bill both in full" : "Bill all \(problem.entries.count) in full" }
+    private var length: String { problem.seconds < 60 ? "\(problem.seconds)s" : DurationFormat.short(problem.span.duration) }
+    private var sameClient: Bool {
+        let clients = problem.entries.compactMap { $0.draft.client?.id }
+        return Set(clients).count < clients.count
+    }
 
     private var parts: [LoggedEntry]? {
         var amounts: [String: Int] = [:]
@@ -629,10 +654,10 @@ private struct AllocationPanel: View {
 
     var body: some View {
         let editable = problem.entries.filter(\.editable)
-        let proposal = entries.filter { !editable.contains($0) } + (parts ?? [])
+        let proposal = full ? entries : entries.filter { !editable.contains($0) } + (parts ?? [])
         VStack(alignment: .leading, spacing: 15) {
             HStack {
-                Text((problem.seconds < 60 ? "\(problem.seconds)s" : DurationFormat.short(problem.span.duration)) + " overlap").font(.title.bold())
+                Text(length + " overlap").font(.title.bold())
                 Spacer()
                 Text("\(count) remaining").foregroundStyle(Theme.danger).font(.caption.bold())
             }
@@ -642,17 +667,31 @@ private struct AllocationPanel: View {
                     timeline
                     Text(problem.locked ? "Already recorded" : "Who should be billed?").font(.headline)
                     if problem.locked {
+                        Picker("Allocate", selection: $selection) {
+                            Text("Keep Moxie’s time").tag("split")
+                            Text(fullLabel).tag("full")
+                        }.labelsHidden().onChange(of: selection) { choose() }
+                    }
+                    if problem.locked && !full {
                         Text("Moxie keeps its entry. This time comes off your held entry, so it isn’t billed twice.").fixedSize(horizontal: false, vertical: true)
                         if let paused = problem.entries.first(where: { !$0.editable && $0.pauseNote != nil })?.paused {
                             Text("Moxie’s entry was paused for \(DurationFormat.short(paused)), but Moxie doesn’t say when. If you did this work during a pause, don’t apply this.")
                                 .foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true)
                         }
-                    } else {
+                    } else if !problem.locked {
                         Picker("Allocate", selection: $selection) {
                             Text("Split time").tag("split")
+                            Text(fullLabel).tag("full")
                             ForEach(editable) { item in Text([item.draft.client?.name, item.draft.title].compactMap { $0 }.joined(separator: " · ")).tag(item.id) }
                             Text("Bill none of this time").tag("none")
                         }.labelsHidden().onChange(of: selection) { choose() }
+                    }
+                    if full {
+                        Text("The same \(length) is billed on each entry. They keep their full times.").fixedSize(horizontal: false, vertical: true)
+                        if sameClient {
+                            Text("These entries are for the same client, so that client is billed more than once for this time.")
+                                .foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     ForEach(editable) { item in
                         HStack {
@@ -672,20 +711,25 @@ private struct AllocationPanel: View {
                                 .frame(width: 82).textFieldStyle(.roundedBorder).disabled(selection != "split" || problem.locked)
                         }.padding(12).background(.white, in: .rect(cornerRadius: 10))
                     }
-                    Text(count > 1 ? "Other overlaps still need review. The total includes those minutes for now." : "Use 6m or 6m 30s. Leftover time stays local and non-billable.").font(.caption).foregroundStyle(Theme.muted)
+                    if count > 1 {
+                        Text("Other overlaps still need review. The total includes those minutes for now.").font(.caption).foregroundStyle(Theme.muted)
+                    } else if !full && !problem.locked {
+                        Text("Use 6m or 6m 30s. Leftover time stays local and non-billable.").font(.caption).foregroundStyle(Theme.muted)
+                    }
                 }
             }
             Divider()
-            if parts != nil {
+            if full || parts != nil {
                 HStack {
-                    Text(count > 1 ? "Provisional total" : "After this split").bold()
+                    Text(count > 1 ? "Provisional total" : full ? "Billed in full" : "After this split").bold()
                     Text(DurationFormat.short(proposal.filter(\.isBillable).reduce(0) { $0 + $1.duration }))
                     Spacer()
                     Text(settings.rates.estimate(proposal)).foregroundStyle(Theme.mint).bold()
                 }
             } else { Text("Allocate up to \(problem.seconds) seconds.").foregroundStyle(Theme.danger) }
-            Button { if let parts { apply(parts) } } label: { Text(problem.locked ? "Keep Moxie’s time" : "Apply split").frame(maxWidth: .infinity) }
-                .buttonStyle(PrimaryButtonStyle()).disabled(parts == nil)
+            Text("These entries can’t be sent until you confirm.").font(.caption).foregroundStyle(Theme.muted)
+            Button { if full { apply(nil) } else if let parts { apply(parts) } } label: { Text(full ? fullLabel : problem.locked ? "Keep Moxie’s time" : "Apply split").frame(maxWidth: .infinity) }
+                .buttonStyle(PrimaryButtonStyle()).disabled(!full && parts == nil)
         }.onAppear { choose() }
     }
 
@@ -693,7 +737,7 @@ private struct AllocationPanel: View {
         let editable = problem.entries.filter(\.editable)
         for (index, item) in editable.enumerated() {
             let even = problem.seconds / editable.count + (index < problem.seconds % editable.count ? 1 : 0)
-            let seconds = problem.locked ? 0 : (selection == "split" ? even : selection == item.id ? problem.seconds : 0)
+            let seconds = full ? problem.seconds : problem.locked ? 0 : (selection == "split" ? even : selection == item.id ? problem.seconds : 0)
             shares[item.id] = seconds % 60 == 0 ? "\(seconds / 60)m" : "\(seconds)s"
         }
     }
