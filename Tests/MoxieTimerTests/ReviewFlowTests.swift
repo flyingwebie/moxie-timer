@@ -351,6 +351,11 @@ import XCTest
         try draw2("unsent")
         model.ui.reviewDate = Calendar.current.date(byAdding: .day, value: -1, to: today)!
         try draw2("day")
+        let clash = try XCTUnwrap(Billing.conflicts(model.history.entries).first)
+        try draw(AllocationPanel(problem: clash, entries: clash.entries, count: 1, apply: { _ in }, selection: "full")
+            .padding(24).frame(width: 384, height: 520).background(Theme.cream), "overlap-full")
+        XCTAssertTrue(model.history.billInFull(clash))
+        try draw2("day-billed-in-full")
         var paused = held("Import and fixes", client: "North Studio", daysAgo: 2, 7, 19)
         paused.pending = nil
         paused.moxieId = "paused"

@@ -329,6 +329,9 @@ struct LoggedEntry: Codable, Identifiable, Hashable {
     var mirrorStop: MirrorStop?
     var allocation: AllocationSource?
     var localOnly: Bool?
+    /// Shared time you chose to bill in full here and on another entry: that entry's ID and the exact spans.
+    /// Making either entry longer isn't covered, so new shared time needs a new decision.
+    var billedWith: [String: [DateInterval]]?
     /// Seconds Moxie says this entry was paused. Moxie doesn't say when. Time held here has none: a pause splits it.
     var paused: TimeInterval?
     var isPending: Bool { pending == true }

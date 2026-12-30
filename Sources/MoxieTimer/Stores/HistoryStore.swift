@@ -64,6 +64,33 @@ final class HistoryStore {
         return replace(old + siblings, with: result)
     }
 
+    /// Keep every entry at full length and remember that this shared time is billed on each of them.
+    func billInFull(_ conflict: Billing.Conflict) -> Bool {
+        let old = conflict.entries.filter(\.editable)
+        guard !old.isEmpty else { return false }
+        return replace(old, with: old.map { row in
+            var agreed = row.billedWith ?? [:]
+            for other in conflict.entries where other.id != row.id {
+                agreed[other.id] = Billing.union(agreed[other.id, default: []] + [conflict.span])
+            }
+            var copy = row
+            copy.billedWith = agreed
+            copy.sendError = nil
+            return copy
+        })
+    }
+
+    /// Ask about this entry's shared time again.
+    func undoBillInFull(_ entry: LoggedEntry) {
+        let old = entries.filter { $0.id == entry.id ? $0.billedWith != nil : $0.billedWith?[entry.id] != nil }
+        replace(old, with: old.map { row in
+            var copy = row
+            copy.billedWith?[entry.id] = nil
+            if row.id == entry.id || copy.billedWith?.isEmpty == true { copy.billedWith = nil }
+            return copy
+        })
+    }
+
     func canUndoAllocation(_ group: UUID) -> Bool {
         let rows = entries.filter { $0.allocation?.group == group }
         return !rows.isEmpty && rows.allSatisfy { $0.editable || $0.localOnly == true }
